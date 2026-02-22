@@ -19,9 +19,9 @@ from vectorfile import (
     Reader,
     ZlibCompressor,
     PrimitiveDType,
-    mask_video_meta,
-    point_tracks_meta,
-    embeddings_meta,
+    PixelVideoMeta,
+    PointTracksMeta,
+    EmbeddingsMeta,
 )
 
 
@@ -62,9 +62,9 @@ def _make_embed_frame(dim: int, frame_idx: int) -> bytes:
 
 
 def demo_mask_video(path: str) -> None:
-    meta = mask_video_meta(
-        width=320, height=180, fps=30.0,
-        dtype=PrimitiveDType("u1"), chunk_frames=60,
+    meta = PixelVideoMeta(
+        width=320, height=180, _fps=30.0,
+        dtype=PrimitiveDType("u1"), _chunk_frames=60,
     )
     with open(path, "wb+") as f:
         with Writer(f, meta, ZlibCompressor(level=6)) as w:
@@ -73,17 +73,20 @@ def demo_mask_video(path: str) -> None:
 
     with open(path, "rb") as f:
         reader = Reader(f)
-        print(f"  schema : {reader.meta.schema_type} v{reader.meta.schema_version}")
-        print(f"  fields : {reader.meta.fields}")
+        m = reader.meta
+        print(f"  type   : {m.type} v{m.version}")
+        print(f"  size   : {m.width}x{m.height}")
         print(f"  frames : {reader.frame_count}, frame_size: {reader.frame_byte_size}")
         print(f"  chunks : {len(reader.index)}")
+        grid = reader.read(0)
+        print(f"  frame0 : {len(grid)} rows x {len(grid[0])} cols (decoded)")
 
 
 def demo_point_tracks(path: str) -> None:
-    meta = point_tracks_meta(
-        num_points=128, point_dim=2, fps=30.0,
-        dtype=PrimitiveDType("f4"), chunk_frames=60,
-        source="synthetic",
+    meta = PointTracksMeta(
+        num_points=128, point_dim=2, _fps=30.0,
+        dtype=PrimitiveDType("f4"), _chunk_frames=60,
+        user_meta={"source": "synthetic"},
     )
     with open(path, "wb+") as f:
         with Writer(f, meta, ZlibCompressor(level=4)) as w:
@@ -92,17 +95,20 @@ def demo_point_tracks(path: str) -> None:
 
     with open(path, "rb") as f:
         reader = Reader(f)
-        print(f"  schema : {reader.meta.schema_type} v{reader.meta.schema_version}")
-        print(f"  fields : {reader.meta.fields}")
-        print(f"  user   : {reader.meta.user_meta}")
+        m = reader.meta
+        print(f"  type   : {m.type} v{m.version}")
+        print(f"  points : {m.num_points} x {m.point_dim}D")
+        print(f"  user   : {m.user_meta}")
         print(f"  frames : {reader.frame_count}")
+        pts = reader.read(0)
+        print(f"  frame0 : {len(pts)} points, first=({pts[0][0]:.1f}, {pts[0][1]:.1f})")
 
 
 def demo_embeddings(path: str) -> None:
-    meta = embeddings_meta(
-        embedding_dim=512, fps=10.0,
-        dtype=PrimitiveDType("f4"), chunk_frames=100,
-        model="example-vit-b16",
+    meta = EmbeddingsMeta(
+        embedding_dim=512, _fps=10.0,
+        dtype=PrimitiveDType("f4"), _chunk_frames=100,
+        user_meta={"model": "example-vit-b16"},
     )
     with open(path, "wb+") as f:
         with Writer(f, meta, ZlibCompressor(level=3)) as w:
@@ -111,16 +117,19 @@ def demo_embeddings(path: str) -> None:
 
     with open(path, "rb") as f:
         reader = Reader(f)
-        print(f"  schema : {reader.meta.schema_type} v{reader.meta.schema_version}")
-        print(f"  fields : {reader.meta.fields}")
-        print(f"  user   : {reader.meta.user_meta}")
+        m = reader.meta
+        print(f"  type   : {m.type} v{m.version}")
+        print(f"  dim    : {m.embedding_dim}")
+        print(f"  user   : {m.user_meta}")
         print(f"  frames : {reader.frame_count}")
+        vec = reader.read(0)
+        print(f"  frame0 : [{vec[0]:.4f}, {vec[1]:.4f}, ...] (len={len(vec)})")
 
 
 def main() -> None:
     tmp = tempfile.mkdtemp(prefix="fbc-demo-")
 
-    print("=== mask_video ===")
+    print("=== pixel_video ===")
     demo_mask_video(os.path.join(tmp, "masks.fbc"))
 
     print("\n=== point_tracks ===")
