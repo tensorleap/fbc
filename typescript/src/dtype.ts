@@ -32,43 +32,45 @@ export function dtype(code: string): PrimitiveDType {
   return { code: c, itemsize: ITEMSIZE[c] };
 }
 
-/** Pack a flat array of numbers into a little-endian Buffer. */
-export function packFlat(dt: PrimitiveDType, values: number[]): Buffer {
-  const buf = Buffer.alloc(values.length * dt.itemsize);
-  const writers: Record<DTypeCode, (v: number, off: number) => void> = {
-    u1: (v, o) => buf.writeUInt8(v, o),
-    u2: (v, o) => buf.writeUInt16LE(v, o),
-    u4: (v, o) => buf.writeUInt32LE(v, o),
-    i1: (v, o) => buf.writeInt8(v, o),
-    i2: (v, o) => buf.writeInt16LE(v, o),
-    i4: (v, o) => buf.writeInt32LE(v, o),
-    f4: (v, o) => buf.writeFloatLE(v, o),
-    f8: (v, o) => buf.writeDoubleLE(v, o),
+/** Pack a flat array of numbers into a little-endian Uint8Array. */
+export function packFlat(dt: PrimitiveDType, values: number[]): Uint8Array {
+  const buf = new ArrayBuffer(values.length * dt.itemsize);
+  const view = new DataView(buf);
+  const setters: Record<DTypeCode, (off: number, v: number) => void> = {
+    u1: (o, v) => view.setUint8(o, v),
+    u2: (o, v) => view.setUint16(o, v, true),
+    u4: (o, v) => view.setUint32(o, v, true),
+    i1: (o, v) => view.setInt8(o, v),
+    i2: (o, v) => view.setInt16(o, v, true),
+    i4: (o, v) => view.setInt32(o, v, true),
+    f4: (o, v) => view.setFloat32(o, v, true),
+    f8: (o, v) => view.setFloat64(o, v, true),
   };
-  const write = writers[dt.code];
+  const set = setters[dt.code];
   for (let i = 0; i < values.length; i++) {
-    write(values[i], i * dt.itemsize);
+    set(i * dt.itemsize, values[i]);
   }
-  return buf;
+  return new Uint8Array(buf);
 }
 
-/** Unpack a little-endian Buffer into a flat array of numbers. */
-export function unpackFlat(dt: PrimitiveDType, raw: Buffer): number[] {
+/** Unpack a little-endian Uint8Array into a flat array of numbers. */
+export function unpackFlat(dt: PrimitiveDType, raw: Uint8Array): number[] {
   const n = raw.length / dt.itemsize;
-  const readers: Record<DTypeCode, (off: number) => number> = {
-    u1: (o) => raw.readUInt8(o),
-    u2: (o) => raw.readUInt16LE(o),
-    u4: (o) => raw.readUInt32LE(o),
-    i1: (o) => raw.readInt8(o),
-    i2: (o) => raw.readInt16LE(o),
-    i4: (o) => raw.readInt32LE(o),
-    f4: (o) => raw.readFloatLE(o),
-    f8: (o) => raw.readDoubleLE(o),
+  const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
+  const getters: Record<DTypeCode, (off: number) => number> = {
+    u1: (o) => view.getUint8(o),
+    u2: (o) => view.getUint16(o, true),
+    u4: (o) => view.getUint32(o, true),
+    i1: (o) => view.getInt8(o),
+    i2: (o) => view.getInt16(o, true),
+    i4: (o) => view.getInt32(o, true),
+    f4: (o) => view.getFloat32(o, true),
+    f8: (o) => view.getFloat64(o, true),
   };
-  const read = readers[dt.code];
+  const get = getters[dt.code];
   const result: number[] = [];
   for (let i = 0; i < n; i++) {
-    result.push(read(i * dt.itemsize));
+    result.push(get(i * dt.itemsize));
   }
   return result;
 }

@@ -1,14 +1,21 @@
 {
-  "name": "vectorfile",
+  "name": "@tensorleap/fbc",
   "version": "0.1.0",
-  "description": "Chunked, compressed container format for frame-based vector data",
+  "description": "FBC (Frame Binary Container) — chunked, compressed binary format for frame-based vector data. Works in Node.js and browsers.",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
     ".": {
+      "types": "./dist/index.d.ts",
+      "browser": "./dist/browser.js",
       "import": "./dist/index.js",
-      "types": "./dist/index.d.ts"
+      "default": "./dist/index.js"
+    },
+    "./browser": {
+      "types": "./dist/browser.d.ts",
+      "import": "./dist/browser.js",
+      "default": "./dist/browser.js"
     }
   },
   "files": [
@@ -26,9 +33,14 @@
     "vector",
     "video",
     "masks",
-    "compression"
+    "compression",
+    "browser",
+    "universal"
   ],
   "license": "MIT",
+  "dependencies": {
+    "fflate": "^0.8.2"
+  },
   "devDependencies": {
     "@types/node": "^25.3.0",
     "typescript": "^5.5",

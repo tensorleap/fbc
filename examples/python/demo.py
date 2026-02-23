@@ -3,7 +3,7 @@ Demo: write and read FBC files for different schema types.
 
 Usage::
 
-    pip install vectorfile
+    pip install fbc
     python demo.py
 """
 
@@ -14,7 +14,7 @@ import os
 import struct
 import tempfile
 
-from vectorfile import (
+from fbc import (
     Writer,
     Reader,
     ZlibCompressor,

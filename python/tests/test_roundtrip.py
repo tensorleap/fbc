@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import io
 
-from vectorfile import (
+from fbc import (
     PrimitiveDType,
     Reader,
     Writer,

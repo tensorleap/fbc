@@ -4,7 +4,7 @@ import io
 
 import pytest
 
-from vectorfile import (
+from fbc import (
     Metadata,
     PrimitiveDType,
     PixelVideoMeta,

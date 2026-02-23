@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from vectorfile import (
+from fbc import (
     NoopCompressor,
     ZlibCompressor,
     compressor_for_id,

@@ -4,6 +4,11 @@
 
 Reference implementations are provided in Python and TypeScript. The on-disk format is identical across languages: a file written by one can be read by the other.
 
+| Language | Package | Install |
+|---|---|---|
+| Python | `fbc` | `pip install fbc` |
+| TypeScript / JS | `@tensorleap/fbc` | `npm install @tensorleap/fbc` |
+
 ## Design goals
 
 | Goal | How the format achieves it |
@@ -14,6 +19,7 @@ Reference implementations are provided in Python and TypeScript. The on-disk for
 | **Chunk compression** | Frames are grouped into independently compressed chunks. Seek to any frame without decompressing the entire file. Codec is pluggable (zlib, zstd, lz4, snappy, brotli, or none). |
 | **Flexible metadata** | A versioned JSON metadata section at the end of the file describes the schema type, dimensions, dtype, and arbitrary user-defined fields. |
 | **Custom extensibility** | Metadata is an interface — implement `encode_frame` / `decode_frame` and register your type to get full typed read/write support. |
+| **Browser + Node** | The TypeScript package uses `Uint8Array` and `fflate` — works in both Node.js and browsers. |
 
 ## File layout (`.fbc`)
 
@@ -58,7 +64,7 @@ Unknown or user-defined types fall back to `GenericMeta`, which stores any extra
 Implement the `Metadata` interface (Python base class / TypeScript interface) and register it:
 
 ```python
-from vectorfile import Metadata, register_metadata, PrimitiveDType
+from fbc import Metadata, register_metadata, PrimitiveDType
 
 @register_metadata("heatmap")
 class HeatmapMeta(Metadata):
@@ -108,11 +114,11 @@ Once registered, `metadata_from_dict` (and therefore `Reader`) will automaticall
 ### Python
 
 ```bash
-pip install vectorfile
+pip install fbc
 ```
 
 ```python
-from vectorfile import Writer, Reader, ZlibCompressor, PrimitiveDType, PixelVideoMeta
+from fbc import Writer, Reader, ZlibCompressor, PrimitiveDType, PixelVideoMeta
 
 meta = PixelVideoMeta(
     width=1920, height=1080, _fps=30.0,
@@ -137,18 +143,18 @@ with open("masks.fbc", "rb") as f:
     grid  = reader.read(42)         # list[list[int]], decoded
 ```
 
-### TypeScript
+### TypeScript / JavaScript
 
 ```bash
-npm install vectorfile
+npm install @tensorleap/fbc
 ```
 
 ```typescript
-import { Writer, Reader, ZlibCompressor, PixelVideoMeta, dtype } from "vectorfile";
+import { Writer, Reader, ZlibCompressor, PixelVideoMeta, dtype } from "@tensorleap/fbc";
 
 const meta = new PixelVideoMeta(1920, 1080, 30, dtype("u1"), 60);
 
-// Write
+// Write (Node.js)
 const w = new Writer("masks.fbc", meta, new ZlibCompressor());
 for (const frame of frames) w.appendFrame(frame);
 w.finalize();
@@ -156,23 +162,32 @@ w.finalize();
 // Write (typed)
 w.append(pixelGrid);  // number[][]
 
-// Read (local)
+// Read (local, Node.js)
 const r = new Reader("masks.fbc");
-const raw  = r.readFrame(42);   // Buffer
+const raw  = r.readFrame(42);   // Uint8Array
 const grid = r.read(42);        // number[][]
 r.close();
 
-// Read (remote, via HTTP Range requests)
+// Read (remote — works in both Node.js and browsers)
+import { HttpReader } from "@tensorleap/fbc";  // or "@tensorleap/fbc/browser"
 const remote = await HttpReader.open("https://cdn.example.com/masks.fbc");
 const remoteFrame = await remote.readFrame(42);
 ```
+
+#### Browser usage
+
+```typescript
+import { HttpReader, PixelVideoMeta, ZlibCompressor } from "@tensorleap/fbc/browser";
+```
+
+The `/browser` entry point exports everything except the file-based `Writer` and `Reader` (which require `node:fs`). Bundlers that support the `"browser"` condition in `package.json` resolve the main import automatically.
 
 ## Compression codecs
 
 | ID | Codec | Python | TypeScript | Notes |
 |----|-------|--------|------------|-------|
 | 0  | none   | built-in | built-in | Passthrough, no overhead |
-| 1  | zlib   | built-in | built-in (Node.js) | Good default, available everywhere |
+| 1  | zlib   | built-in | built-in (fflate) | Good default, available everywhere |
 | 2  | zstd   | `zstandard` | — | Best ratio/speed trade-off |
 | 3  | lz4    | `lz4` | — | Extremely fast decompression |
 | 4  | snappy | `python-snappy` | — | Speed-first, low-latency streaming |
@@ -189,13 +204,13 @@ cd examples/python
 python serve.py ./data --port 8080
 ```
 
-This lets `HttpReader` (TypeScript) or any HTTP client fetch frames from remote `.fbc` files with minimal bandwidth.
+This lets `HttpReader` or any HTTP client fetch frames from remote `.fbc` files with minimal bandwidth.
 
 ## Repo structure
 
 ```
-python/          Python package (vectorfile)
-typescript/      TypeScript/Node.js package (vectorfile)
+python/          Python package (fbc)
+typescript/      TypeScript/JS package (@tensorleap/fbc)
 examples/
   python/
     demo.py          Write & read various schema types

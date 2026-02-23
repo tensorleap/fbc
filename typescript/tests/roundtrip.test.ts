@@ -25,10 +25,14 @@ afterEach(() => {
   cleanup.length = 0;
 });
 
-function syntheticFrame(size: number, idx: number): Buffer {
-  const buf = Buffer.alloc(size);
+function syntheticFrame(size: number, idx: number): Uint8Array {
+  const buf = new Uint8Array(size);
   for (let i = 0; i < size; i++) buf[i] = (idx + i) & 0xff;
   return buf;
+}
+
+function expectBytesEqual(actual: Uint8Array, expected: Uint8Array): void {
+  expect(Buffer.from(actual)).toEqual(Buffer.from(expected));
 }
 
 describe("pixel_video roundtrip", () => {
@@ -38,7 +42,7 @@ describe("pixel_video roundtrip", () => {
     cleanup.push(p);
 
     const w = new Writer(p, meta, new ZlibCompressor(1));
-    const frames: Buffer[] = [];
+    const frames: Uint8Array[] = [];
     for (let i = 0; i < 12; i++) {
       const f = syntheticFrame(meta.frameByteSize, i);
       frames.push(f);
@@ -52,7 +56,7 @@ describe("pixel_video roundtrip", () => {
     expect(r.meta.type).toBe("pixel_video");
 
     for (let i = 0; i < 12; i++) {
-      expect(Buffer.from(r.readFrame(i))).toEqual(frames[i]);
+      expectBytesEqual(r.readFrame(i), frames[i]);
     }
     r.close();
   });
@@ -63,7 +67,7 @@ describe("pixel_video roundtrip", () => {
     cleanup.push(p);
 
     const w = new Writer(p, meta, new NoopCompressor());
-    const frames: Buffer[] = [];
+    const frames: Uint8Array[] = [];
     for (let i = 0; i < 6; i++) {
       const f = syntheticFrame(meta.frameByteSize, i);
       frames.push(f);
@@ -74,7 +78,7 @@ describe("pixel_video roundtrip", () => {
     const r = new Reader(p);
     expect(r.frameCount).toBe(6);
     for (let i = 0; i < 6; i++) {
-      expect(Buffer.from(r.readFrame(i))).toEqual(frames[i]);
+      expectBytesEqual(r.readFrame(i), frames[i]);
     }
     r.close();
   });
@@ -84,14 +88,14 @@ describe("pixel_video roundtrip", () => {
     const p = tmpFile();
     cleanup.push(p);
 
-    const frame = Buffer.from([1, 2, 3, 4]);
+    const frame = new Uint8Array([1, 2, 3, 4]);
     const w = new Writer(p, meta, new ZlibCompressor());
     w.appendFrame(frame);
     w.finalize();
 
     const r = new Reader(p);
     expect(r.frameCount).toBe(1);
-    expect(Buffer.from(r.readFrame(0))).toEqual(frame);
+    expectBytesEqual(r.readFrame(0), frame);
     r.close();
   });
 });
@@ -103,7 +107,7 @@ describe("point_tracks roundtrip", () => {
     cleanup.push(p);
 
     const w = new Writer(p, meta, new ZlibCompressor(3));
-    const frames: Buffer[] = [];
+    const frames: Uint8Array[] = [];
     for (let i = 0; i < 8; i++) {
       const f = syntheticFrame(meta.frameByteSize, i);
       frames.push(f);
@@ -114,7 +118,7 @@ describe("point_tracks roundtrip", () => {
     const r = new Reader(p);
     expect(r.meta.type).toBe("point_tracks");
     for (let i = 0; i < 8; i++) {
-      expect(Buffer.from(r.readFrame(i))).toEqual(frames[i]);
+      expectBytesEqual(r.readFrame(i), frames[i]);
     }
     r.close();
   });
@@ -127,7 +131,7 @@ describe("embeddings roundtrip", () => {
     cleanup.push(p);
 
     const w = new Writer(p, meta, new NoopCompressor());
-    const frames: Buffer[] = [];
+    const frames: Uint8Array[] = [];
     for (let i = 0; i < 20; i++) {
       const f = syntheticFrame(meta.frameByteSize, i);
       frames.push(f);
@@ -139,7 +143,7 @@ describe("embeddings roundtrip", () => {
     expect(r.meta.type).toBe("embeddings");
     expect(r.frameCount).toBe(20);
     for (let i = 0; i < 20; i++) {
-      expect(Buffer.from(r.readFrame(i))).toEqual(frames[i]);
+      expectBytesEqual(r.readFrame(i), frames[i]);
     }
     r.close();
   });
@@ -152,7 +156,7 @@ describe("user_meta", () => {
     cleanup.push(p);
 
     const w = new Writer(p, meta, new NoopCompressor());
-    w.appendFrame(Buffer.alloc(16));
+    w.appendFrame(new Uint8Array(16));
     w.finalize();
 
     const r = new Reader(p);
@@ -225,14 +229,14 @@ describe("readFrames", () => {
     cleanup.push(p);
 
     const w = new Writer(p, meta, new NoopCompressor());
-    for (let i = 0; i < 9; i++) w.appendFrame(Buffer.alloc(4, i));
+    for (let i = 0; i < 9; i++) w.appendFrame(new Uint8Array(4).fill(i));
     w.finalize();
 
     const r = new Reader(p);
     const frames = r.readFrames(2, 5);
     expect(frames.length).toBe(5);
     for (let j = 0; j < 5; j++) {
-      expect(Buffer.from(frames[j])).toEqual(Buffer.alloc(4, 2 + j));
+      expectBytesEqual(frames[j], new Uint8Array(4).fill(2 + j));
     }
     r.close();
   });

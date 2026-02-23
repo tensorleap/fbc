@@ -3,9 +3,9 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "vectorfile"
+name = "fbc"
 version = "0.1.0"
-description = "FBC (Frame Binary Container) — chunked, compressed container for frame-based vector data"
+description = "FBC (Frame Binary Container) — chunked, compressed binary format for frame-based vector data"
 readme = "README.md"
 requires-python = ">=3.9"
 license = "MIT"
@@ -28,7 +28,7 @@ all = ["zstandard>=0.22", "lz4>=4.3", "python-snappy>=0.7", "brotli>=1.1"]
 dev = ["pytest>=8.0"]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/vectorfile"]
+packages = ["src/fbc"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

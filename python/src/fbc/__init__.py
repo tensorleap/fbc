@@ -1,5 +1,5 @@
 """
-vectorfile — FBC (Frame Binary Container) format for Python.
+fbc — FBC (Frame Binary Container) format for Python.
 
 Chunked, compressed container for frame-based vector data.
 

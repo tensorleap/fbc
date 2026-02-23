@@ -32,7 +32,7 @@ describe("cross-language compatibility", () => {
     runPython(`
 import sys
 sys.path.insert(0, ${JSON.stringify(pySrc)})
-from vectorfile import Writer, ZlibCompressor, PrimitiveDType, PixelVideoMeta
+from fbc import Writer, ZlibCompressor, PrimitiveDType, PixelVideoMeta
 
 meta = PixelVideoMeta(width=4, height=2, _fps=10.0, dtype=PrimitiveDType("u1"), _chunk_frames=3)
 with open(${JSON.stringify(filePath)}, "wb+") as f:
@@ -51,7 +51,8 @@ with open(${JSON.stringify(filePath)}, "wb+") as f:
     expect(m.height).toBe(2);
 
     for (let i = 0; i < 7; i++) {
-      expect(Buffer.from(r.readFrame(i))).toEqual(Buffer.alloc(8, i));
+      const expected = new Uint8Array(8).fill(i);
+      expect(Buffer.from(r.readFrame(i))).toEqual(Buffer.from(expected));
     }
     r.close();
   });
@@ -61,13 +62,13 @@ with open(${JSON.stringify(filePath)}, "wb+") as f:
 
     const meta = new PixelVideoMeta(4, 2, 10, dtype("u1"), 3);
     const w = new Writer(filePath, meta, new ZlibCompressor(1));
-    for (let i = 0; i < 5; i++) w.appendFrame(Buffer.alloc(8, i));
+    for (let i = 0; i < 5; i++) w.appendFrame(new Uint8Array(8).fill(i));
     w.finalize();
 
     const output = runPython(`
 import sys, json
 sys.path.insert(0, ${JSON.stringify(pySrc)})
-from vectorfile import Reader
+from fbc import Reader
 
 with open(${JSON.stringify(filePath)}, "rb") as f:
     r = Reader(f)

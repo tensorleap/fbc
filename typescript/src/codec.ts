@@ -1,25 +1,25 @@
-import { deflateSync, inflateSync } from "node:zlib";
+import { zlibSync, unzlibSync } from "fflate";
 
 // ---------------------------------------------------------------------------
 // Interface
 // ---------------------------------------------------------------------------
 
 export interface ChunkCompressor {
-  compress(data: Buffer): Buffer;
-  decompress(data: Buffer): Buffer;
+  compress(data: Uint8Array): Uint8Array;
+  decompress(data: Uint8Array): Uint8Array;
   name(): string;
   compressorId(): number;
 }
 
 // ---------------------------------------------------------------------------
-// Implementations
+// Implementations (universal — work in Node and browser)
 // ---------------------------------------------------------------------------
 
 export class NoopCompressor implements ChunkCompressor {
-  compress(data: Buffer): Buffer {
+  compress(data: Uint8Array): Uint8Array {
     return data;
   }
-  decompress(data: Buffer): Buffer {
+  decompress(data: Uint8Array): Uint8Array {
     return data;
   }
   name(): string {
@@ -37,12 +37,12 @@ export class ZlibCompressor implements ChunkCompressor {
     this.level = level;
   }
 
-  compress(data: Buffer): Buffer {
-    return deflateSync(data, { level: this.level });
+  compress(data: Uint8Array): Uint8Array {
+    return zlibSync(data, { level: this.level as 0|1|2|3|4|5|6|7|8|9 });
   }
 
-  decompress(data: Buffer): Buffer {
-    return inflateSync(data);
+  decompress(data: Uint8Array): Uint8Array {
+    return unzlibSync(data);
   }
 
   name(): string {

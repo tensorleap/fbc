@@ -5,6 +5,7 @@ import {
   HEADER_SIZE,
   FORMAT_VERSION,
   INDEX_ENTRY_SIZE,
+  concatBytes,
 } from "./constants.js";
 import type { ChunkCompressor } from "./codec.js";
 import { metaToJsonBytes } from "./meta.js";
@@ -13,16 +14,14 @@ import type { Metadata, ChunkIndexEntry } from "./meta.js";
 /**
  * Stream-writes an FBC (Frame Binary Container) file.
  *
- * Usage:
+ * **Node.js only** — uses `node:fs` for file I/O. For browser-compatible
+ * code, use {@link HttpReader} from `@tensorleap/fbc/browser`.
+ *
  * ```ts
  * const w = new Writer("out.fbc", meta, compressor);
- * for (const frame of frames) w.appendFrame(frame);
+ * w.append(structuredData);       // typed
+ * w.appendFrame(rawUint8Array);   // raw bytes
  * w.finalize();
- * ```
- *
- * The typed `append` method calls `meta.encodeFrame` automatically:
- * ```ts
- * w.append([[0, 1, 2], [3, 4, 5]]);
  * ```
  */
 export class Writer {
@@ -31,7 +30,7 @@ export class Writer {
   private compressor: ChunkCompressor;
   private frameByteSize: number;
 
-  private buf: Buffer[] = [];
+  private buf: Uint8Array[] = [];
   private bufBytes = 0;
   private bufFrameCount = 0;
   private nextFrameIndex = 0;
@@ -65,7 +64,7 @@ export class Writer {
     return this.appendFrame(this.meta.encodeFrame(data));
   }
 
-  appendFrame(frameBytes: Buffer): number {
+  appendFrame(frameBytes: Uint8Array): number {
     if (frameBytes.length !== this.frameByteSize) {
       throw new Error(
         `frame wrong size: expected ${this.frameByteSize}, got ${frameBytes.length}`,
@@ -104,13 +103,14 @@ export class Writer {
     const indexSize = indexBytes.length;
 
     // footer (32 bytes)
-    const footer = Buffer.alloc(32);
-    FOOTER_MAGIC.copy(footer, 0);
-    footer.writeBigUInt64LE(BigInt(metadataOffset), 4);
-    footer.writeUInt32LE(metadataSize, 12);
-    footer.writeBigUInt64LE(BigInt(indexOffset), 16);
-    footer.writeUInt32LE(indexSize, 24);
-    footer.writeUInt32LE(0, 28); // reserved
+    const footer = new Uint8Array(32);
+    const fv = new DataView(footer.buffer);
+    footer.set(FOOTER_MAGIC, 0);
+    fv.setBigUint64(4, BigInt(metadataOffset), true);
+    fv.setUint32(12, metadataSize, true);
+    fv.setBigUint64(16, BigInt(indexOffset), true);
+    fv.setUint32(24, indexSize, true);
+    fv.setUint32(28, 0, true);
     this.writeAt(this.pos, footer);
 
     // patch header
@@ -123,28 +123,30 @@ export class Writer {
 
   // -- internals ----------------------------------------------------------
 
-  private writeAt(offset: number, data: Buffer): void {
+  private writeAt(offset: number, data: Uint8Array): void {
     fs.writeSync(this.fd, data, 0, data.length, offset);
     this.pos = offset + data.length;
   }
 
   private writeHeaderPlaceholder(): void {
-    const header = Buffer.alloc(HEADER_SIZE);
-    HEADER_MAGIC.copy(header, 0);
-    header.writeUInt32LE(FORMAT_VERSION, 4);
-    header.writeUInt32LE(this.compressor.compressorId(), 8);
-    header.writeUInt32LE(0, 12); // frame_count — patched
-    header.writeUInt32LE(0, 16); // chunk_count — patched
-    header.writeUInt32LE(this.meta.chunkFrames, 20);
-    header.writeUInt32LE(this.meta.frameByteSize, 24);
+    const header = new Uint8Array(HEADER_SIZE);
+    const hv = new DataView(header.buffer);
+    header.set(HEADER_MAGIC, 0);
+    hv.setUint32(4, FORMAT_VERSION, true);
+    hv.setUint32(8, this.compressor.compressorId(), true);
+    hv.setUint32(12, 0, true); // frame_count — patched
+    hv.setUint32(16, 0, true); // chunk_count — patched
+    hv.setUint32(20, this.meta.chunkFrames, true);
+    hv.setUint32(24, this.meta.frameByteSize, true);
     this.writeAt(0, header);
   }
 
   private patchHeader(): void {
-    const patch = Buffer.alloc(12);
-    patch.writeUInt32LE(this.compressor.compressorId(), 0);
-    patch.writeUInt32LE(this.nextFrameIndex, 4);
-    patch.writeUInt32LE(this.chunks.length, 8);
+    const patch = new Uint8Array(12);
+    const pv = new DataView(patch.buffer);
+    pv.setUint32(0, this.compressor.compressorId(), true);
+    pv.setUint32(4, this.nextFrameIndex, true);
+    pv.setUint32(8, this.chunks.length, true);
     fs.writeSync(this.fd, patch, 0, 12, 8);
   }
 
@@ -152,7 +154,7 @@ export class Writer {
     const startFrame = this.nextFrameIndex - this.bufFrameCount;
     const frameCount = this.bufFrameCount;
 
-    const uncompressed = Buffer.concat(this.buf, this.bufBytes);
+    const uncompressed = concatBytes(this.buf, this.bufBytes);
     const compressed = this.compressor.compress(uncompressed);
 
     const byteOffset = this.pos;
@@ -174,16 +176,17 @@ export class Writer {
     return entry;
   }
 
-  private buildIndexBytes(): Buffer {
-    const out = Buffer.alloc(this.chunks.length * INDEX_ENTRY_SIZE);
+  private buildIndexBytes(): Uint8Array {
+    const out = new Uint8Array(this.chunks.length * INDEX_ENTRY_SIZE);
+    const ov = new DataView(out.buffer);
     let off = 0;
     for (const e of this.chunks) {
-      out.writeUInt32LE(e.startFrame, off);
-      out.writeUInt32LE(e.frameCount, off + 4);
-      out.writeBigUInt64LE(BigInt(e.byteOffset), off + 8);
-      out.writeUInt32LE(e.compressedSize, off + 16);
-      out.writeUInt32LE(e.uncompressedSize, off + 20);
-      out.writeBigUInt64LE(0n, off + 24); // reserved
+      ov.setUint32(off, e.startFrame, true);
+      ov.setUint32(off + 4, e.frameCount, true);
+      ov.setBigUint64(off + 8, BigInt(e.byteOffset), true);
+      ov.setUint32(off + 16, e.compressedSize, true);
+      ov.setUint32(off + 20, e.uncompressedSize, true);
+      ov.setBigUint64(off + 24, 0n, true); // reserved
       off += INDEX_ENTRY_SIZE;
     }
     return out;

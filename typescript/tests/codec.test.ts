@@ -7,21 +7,29 @@ import {
   availableCompressors,
 } from "../src/index.js";
 
-const SAMPLE = Buffer.concat([
-  Buffer.alloc(10_000, 0x41),
-  Buffer.alloc(5_000, 0x42),
-  Buffer.from(Array.from({ length: 256 * 10 }, (_, i) => i % 256)),
+const SAMPLE = new Uint8Array([
+  ...new Array(10_000).fill(0x41),
+  ...new Array(5_000).fill(0x42),
+  ...Array.from({ length: 256 * 10 }, (_, i) => i % 256),
 ]);
+
+function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
 
 describe("NoopCompressor", () => {
   it("roundtrip", () => {
     const c = new NoopCompressor();
-    expect(c.decompress(c.compress(SAMPLE))).toEqual(SAMPLE);
+    expect(bytesEqual(c.decompress(c.compress(SAMPLE)), SAMPLE)).toBe(true);
   });
 
   it("identity", () => {
     const c = new NoopCompressor();
-    expect(c.compress(SAMPLE)).toEqual(SAMPLE);
+    expect(bytesEqual(c.compress(SAMPLE), SAMPLE)).toBe(true);
   });
 
   it("id = 0", () => {
@@ -34,7 +42,7 @@ describe("ZlibCompressor", () => {
     it(`roundtrip level=${level}`, () => {
       const c = new ZlibCompressor(level);
       const compressed = c.compress(SAMPLE);
-      expect(c.decompress(compressed)).toEqual(SAMPLE);
+      expect(bytesEqual(c.decompress(compressed), SAMPLE)).toBe(true);
       expect(compressed.length).toBeLessThan(SAMPLE.length);
     });
   }

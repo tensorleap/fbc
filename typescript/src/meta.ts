@@ -4,12 +4,17 @@
  * The {@link Metadata} interface defines the contract every metadata type must
  * fulfil.  Built-in types are registered automatically.  Users can register
  * their own via {@link registerMetadata}.
+ *
+ * All binary data uses Uint8Array (works in both Node.js and browsers).
  */
 
 import { dtype, packFlat, unpackFlat, type PrimitiveDType } from "./dtype.js";
 
+const _enc = new TextEncoder();
+const _dec = new TextDecoder();
+
 // ──────────────────────────────────────────────────────────────────────────
-// Interface — every metadata type must satisfy this
+// Interface
 // ──────────────────────────────────────────────────────────────────────────
 
 export interface Metadata {
@@ -20,8 +25,8 @@ export interface Metadata {
   readonly fps: number;
 
   toDict(): Record<string, unknown>;
-  encodeFrame(data: unknown): Buffer;
-  decodeFrame(raw: Buffer): unknown;
+  encodeFrame(data: unknown): Uint8Array;
+  decodeFrame(raw: Uint8Array): unknown;
 }
 
 export interface MetadataClass {
@@ -50,19 +55,19 @@ export function registeredTypes(): string[] {
 }
 
 // ──────────────────────────────────────────────────────────────────────────
-// JSON helpers (used by writer / reader)
+// JSON helpers
 // ──────────────────────────────────────────────────────────────────────────
 
-export function metaToJsonBytes(meta: Metadata): Buffer {
-  return Buffer.from(JSON.stringify(meta.toDict()), "utf-8");
+export function metaToJsonBytes(meta: Metadata): Uint8Array {
+  return _enc.encode(JSON.stringify(meta.toDict()));
 }
 
-export function metaFromJsonBytes(data: Buffer): Metadata {
-  return metadataFromDict(JSON.parse(data.toString("utf-8")));
+export function metaFromJsonBytes(data: Uint8Array): Metadata {
+  return metadataFromDict(JSON.parse(_dec.decode(data)));
 }
 
 // ──────────────────────────────────────────────────────────────────────────
-// Structural types (unchanged)
+// Structural types
 // ──────────────────────────────────────────────────────────────────────────
 
 export interface ChunkIndexEntry {
@@ -125,13 +130,13 @@ export class PixelVideoMeta implements Metadata {
     );
   }
 
-  encodeFrame(pixels: unknown): Buffer {
-    if (Buffer.isBuffer(pixels)) return pixels;
+  encodeFrame(pixels: unknown): Uint8Array {
+    if (pixels instanceof Uint8Array) return pixels;
     const flat = flattenNestedOrFlat(pixels as number[] | number[][]);
     return packFlat(this.dt, flat);
   }
 
-  decodeFrame(raw: Buffer): number[][] {
+  decodeFrame(raw: Uint8Array): number[][] {
     const flat = unpackFlat(this.dt, raw);
     const rows: number[][] = [];
     for (let i = 0; i < this.height; i++) {
@@ -182,12 +187,12 @@ export class DepthMapMeta implements Metadata {
     );
   }
 
-  encodeFrame(pixels: unknown): Buffer {
-    if (Buffer.isBuffer(pixels)) return pixels;
+  encodeFrame(pixels: unknown): Uint8Array {
+    if (pixels instanceof Uint8Array) return pixels;
     return packFlat(this.dt, flattenNestedOrFlat(pixels as number[] | number[][]));
   }
 
-  decodeFrame(raw: Buffer): number[][] {
+  decodeFrame(raw: Uint8Array): number[][] {
     const flat = unpackFlat(this.dt, raw);
     const rows: number[][] = [];
     for (let i = 0; i < this.height; i++) {
@@ -238,8 +243,8 @@ export class OpticalFlowMeta implements Metadata {
     );
   }
 
-  encodeFrame(flow: unknown): Buffer {
-    if (Buffer.isBuffer(flow)) return flow;
+  encodeFrame(flow: unknown): Uint8Array {
+    if (flow instanceof Uint8Array) return flow;
     const flat: number[] = [];
     const arr = flow as number[] | number[][] | number[][][];
     if (Array.isArray(arr[0]) && Array.isArray((arr[0] as unknown[])[0])) {
@@ -252,7 +257,7 @@ export class OpticalFlowMeta implements Metadata {
     return packFlat(this.dt, flat);
   }
 
-  decodeFrame(raw: Buffer): [number, number][][] {
+  decodeFrame(raw: Uint8Array): [number, number][][] {
     const flat = unpackFlat(this.dt, raw);
     const rows: [number, number][][] = [];
     let idx = 0;
@@ -310,12 +315,12 @@ export class PointTracksMeta implements Metadata {
     );
   }
 
-  encodeFrame(points: unknown): Buffer {
-    if (Buffer.isBuffer(points)) return points;
+  encodeFrame(points: unknown): Uint8Array {
+    if (points instanceof Uint8Array) return points;
     return packFlat(this.dt, flattenNestedOrFlat(points as number[] | number[][]));
   }
 
-  decodeFrame(raw: Buffer): number[][] {
+  decodeFrame(raw: Uint8Array): number[][] {
     const flat = unpackFlat(this.dt, raw);
     const out: number[][] = [];
     for (let i = 0; i < this.numPoints; i++) {
@@ -365,12 +370,12 @@ export class EmbeddingsMeta implements Metadata {
     );
   }
 
-  encodeFrame(vector: unknown): Buffer {
-    if (Buffer.isBuffer(vector)) return vector;
+  encodeFrame(vector: unknown): Uint8Array {
+    if (vector instanceof Uint8Array) return vector;
     return packFlat(this.dt, vector as number[]);
   }
 
-  decodeFrame(raw: Buffer): number[] {
+  decodeFrame(raw: Uint8Array): number[] {
     return unpackFlat(this.dt, raw);
   }
 }
@@ -417,12 +422,12 @@ export class BoundingBoxesMeta implements Metadata {
     );
   }
 
-  encodeFrame(boxes: unknown): Buffer {
-    if (Buffer.isBuffer(boxes)) return boxes;
+  encodeFrame(boxes: unknown): Uint8Array {
+    if (boxes instanceof Uint8Array) return boxes;
     return packFlat(this.dt, flattenNestedOrFlat(boxes as number[] | number[][]));
   }
 
-  decodeFrame(raw: Buffer): number[][] {
+  decodeFrame(raw: Uint8Array): number[][] {
     const flat = unpackFlat(this.dt, raw);
     const out: number[][] = [];
     for (let i = 0; i < this.maxObjects; i++) {
@@ -472,12 +477,12 @@ export class ScalarSignalsMeta implements Metadata {
     );
   }
 
-  encodeFrame(values: unknown): Buffer {
-    if (Buffer.isBuffer(values)) return values;
+  encodeFrame(values: unknown): Uint8Array {
+    if (values instanceof Uint8Array) return values;
     return packFlat(this.dt, values as number[]);
   }
 
-  decodeFrame(raw: Buffer): number[] {
+  decodeFrame(raw: Uint8Array): number[] {
     return unpackFlat(this.dt, raw);
   }
 }
@@ -530,12 +535,12 @@ export class GenericMeta implements Metadata {
     );
   }
 
-  encodeFrame(data: unknown): Buffer {
-    if (Buffer.isBuffer(data)) return data;
+  encodeFrame(data: unknown): Uint8Array {
+    if (data instanceof Uint8Array) return data;
     return packFlat(this.dt, data as number[]);
   }
 
-  decodeFrame(raw: Buffer): number[] {
+  decodeFrame(raw: Uint8Array): number[] {
     return unpackFlat(this.dt, raw);
   }
 }

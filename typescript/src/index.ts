@@ -1,3 +1,9 @@
+/**
+ * Node.js entry point — exports everything including file-based Writer/Reader.
+ *
+ * For browser-only code, import from `@tensorleap/fbc/browser` instead.
+ */
+
 export {
   HEADER_MAGIC,
   FOOTER_MAGIC,
@@ -5,6 +11,9 @@ export {
   HEADER_SIZE,
   FOOTER_SIZE,
   INDEX_ENTRY_SIZE,
+  bytesEqual,
+  viewOf,
+  concatBytes,
 } from "./constants.js";
 
 export { dtype, packFlat, unpackFlat } from "./dtype.js";
@@ -36,5 +45,9 @@ export {
 } from "./codec.js";
 export type { ChunkCompressor } from "./codec.js";
 
+export { readHeaderFromBuffer, readFooterFromBuffer, parseIndexBuffer } from "./format.js";
+export type { FooterInfo } from "./format.js";
+
 export { Writer } from "./writer.js";
-export { Reader, HttpReader, readHeaderFromBuffer, readFooterFromBuffer } from "./reader.js";
+export { Reader } from "./reader.js";
+export { HttpReader } from "./reader-http.js";

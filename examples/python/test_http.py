@@ -3,7 +3,7 @@ Tests for the HTTP Range-request server.
 
 Usage::
 
-    pip install vectorfile pytest
+    pip install fbc pytest
     pytest test_http.py -v
 """
 
@@ -18,23 +18,23 @@ from http.server import HTTPServer
 
 import pytest
 
-from vectorfile import (
+from fbc import (
     HEADER_SIZE,
     FOOTER_SIZE,
     FORMAT_VERSION,
     PrimitiveDType,
     Writer,
     ZlibCompressor,
-    mask_video_meta,
+    PixelVideoMeta,
 )
 
 from serve import RangeRequestHandler
 
 
 def _write_test_file(path):
-    meta = mask_video_meta(
-        width=16, height=8, fps=30.0,
-        dtype=PrimitiveDType("u1"), chunk_frames=4,
+    meta = PixelVideoMeta(
+        width=16, height=8, _fps=30.0,
+        dtype=PrimitiveDType("u1"), _chunk_frames=4,
     )
     buf = io.BytesIO()
     with Writer(buf, meta, ZlibCompressor(level=1)) as w:

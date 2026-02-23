@@ -1,57 +1,63 @@
-# vectorfile
+# fbc
 
-Python implementation of the **FBC (Frame Binary Container)** format — a chunked, compressed container for frame-based vector data.
+Python implementation of the **FBC (Frame Binary Container)** format — a chunked, compressed binary format for frame-based vector data.
 
 ## Install
 
 ```bash
-pip install vectorfile
+pip install fbc
 ```
 
 Optional compression backends:
 
 ```bash
-pip install vectorfile[zstd]     # zstandard
-pip install vectorfile[lz4]      # lz4
-pip install vectorfile[all]      # all optional codecs
+pip install fbc[zstd]     # zstandard
+pip install fbc[lz4]      # lz4
+pip install fbc[all]      # all optional codecs
 ```
 
 ## Quick start
 
 ```python
-from vectorfile import Writer, Reader, ZlibCompressor, PrimitiveDType, mask_video_meta
+from fbc import Writer, Reader, ZlibCompressor, PrimitiveDType, PixelVideoMeta
 
-meta = mask_video_meta(
-    width=320, height=180, fps=30.0,
-    dtype=PrimitiveDType("u1"), chunk_frames=60,
+meta = PixelVideoMeta(
+    width=320, height=180, _fps=30.0,
+    dtype=PrimitiveDType("u1"), _chunk_frames=60,
 )
 
-# Write
+# Write (raw bytes)
 with open("masks.fbc", "wb+") as f:
     with Writer(f, meta, ZlibCompressor()) as w:
         for frame_bytes in your_frames:
             w.append_frame(frame_bytes)
 
+# Write (typed — encode_frame called automatically)
+with open("masks.fbc", "wb+") as f:
+    with Writer(f, meta, ZlibCompressor()) as w:
+        w.append(pixel_grid)  # list[list[int]]
+
 # Read
 with open("masks.fbc", "rb") as f:
     reader = Reader(f)
-    print(reader.meta.schema_type)  # "mask_video"
-    print(reader.meta.fields)       # {"width": 320, "height": 180}
-    frame = reader.read_frame(42)
+    print(reader.meta.type)    # "pixel_video"
+    print(reader.meta.width)   # 320
+    raw   = reader.read_frame(42)   # bytes
+    grid  = reader.read(42)         # list[list[int]]
 ```
 
-## Schema types
+## Built-in metadata types
 
-| Factory | Fields | Use case |
-|---------|--------|----------|
-| `mask_video_meta` | width, height | Segmentation masks |
-| `depth_map_meta` | width, height | Depth / disparity maps |
-| `optical_flow_meta` | width, height, components | Dense flow (u,v) |
-| `point_tracks_meta` | num_points, point_dim | 2D/3D point tracking |
-| `embeddings_meta` | embedding_dim | Per-frame feature vectors |
-| `bounding_boxes_meta` | max_objects, box_dim | Fixed-capacity bbox arrays |
-| `scalar_signals_meta` | num_channels | Time-series scalars |
+| Class | Key fields | Use case |
+|---|---|---|
+| `PixelVideoMeta` | width, height | Segmentation masks, labels |
+| `DepthMapMeta` | width, height | Depth / disparity maps |
+| `OpticalFlowMeta` | width, height | Dense flow (u, v) |
+| `PointTracksMeta` | num_points, point_dim | 2D/3D point tracking |
+| `EmbeddingsMeta` | embedding_dim | Per-frame feature vectors |
+| `BoundingBoxesMeta` | max_objects, box_dim | Fixed-capacity bbox arrays |
+| `ScalarSignalsMeta` | num_channels | Time-series scalars |
 
-Or create your own with `VectorMeta(...)` directly.
+Implement the `Metadata` base class and call `register_metadata` to add your own types.
 
 See [`examples/`](../examples/) for a demo script and an HTTP Range server.

@@ -2,7 +2,7 @@
  * Demo: write and read FBC files for different schema types.
  *
  * Usage:
- *   npm install vectorfile
+ *   npm install @tensorleap/fbc
  *   npx tsx demo.ts
  */
 
@@ -17,7 +17,7 @@ import {
   maskVideoMeta,
   pointTracksMeta,
   embeddingsMeta,
-} from "vectorfile";
+} from "@tensorleap/fbc";
 
 function syntheticFrame(size: number, idx: number): Buffer {
   const buf = Buffer.alloc(size);
