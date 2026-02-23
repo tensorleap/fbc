@@ -36,8 +36,10 @@ export {
   BoundingBoxesMeta,
   ScalarSignalsMeta,
   GenericMeta,
-} from "./meta.js";
-export type { Metadata, FrameMetadata, MetadataClass, ChunkIndexEntry, ChunkReader, ParsedHeader, ParsedFooter } from "./meta.js";
+} from "./meta/index.js";
+export type { Metadata, FrameMetadata, MetadataClass, ChunkReader } from "./meta/index.js";
+
+export type { ChunkIndexEntry, ParsedFooter } from "./types.js";
 
 export {
   NoopCompressor,

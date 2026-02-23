@@ -13,7 +13,7 @@ from .constants import (
     FORMAT_VERSION,
     INDEX_ENTRY_SIZE,
 )
-from .meta import ChunkIndexEntry, ParsedFooter, ParsedHeader
+from .types import ChunkIndexEntry, ParsedFooter
 from .source import DataSource, FileSource
 
 
@@ -22,7 +22,7 @@ from .source import DataSource, FileSource
 # ---------------------------------------------------------------------------
 
 def parse_header(raw: bytes) -> int:
-    """Validate the header and return the format version."""
+    """Validate the header magic and return the format version."""
     if len(raw) < HEADER_SIZE:
         raise ValueError("Buffer too small for header")
 
@@ -79,21 +79,6 @@ def parse_index(raw: bytes) -> List[ChunkIndexEntry]:
 # Convenience wrappers that read from a BinaryIO
 # ---------------------------------------------------------------------------
 
-def read_header(fp: BinaryIO) -> ParsedHeader:
-    """Read the header + footer and return a combined :class:`ParsedHeader`."""
-    fp.seek(0)
-    version = parse_header(fp.read(HEADER_SIZE))
-
-    fp.seek(-FOOTER_SIZE, 2)
-    footer = parse_footer(fp.read(FOOTER_SIZE))
-
-    return ParsedHeader(
-        version=version,
-        compressor_id=footer.compressor_id,
-        chunk_count=footer.index_size // INDEX_ENTRY_SIZE,
-    )
-
-
 def read_footer(fp: BinaryIO) -> ParsedFooter:
     fp.seek(-FOOTER_SIZE, 2)
     return parse_footer(fp.read(FOOTER_SIZE))
@@ -134,6 +119,7 @@ class Reader:
       1. Read file size
       2. Read footer (last 32 bytes) → compressor_id, offsets
       3. Read metadata + index in one shot (contiguous)
+      4. Validate header magic (8 bytes)
 
     Usage::
 
@@ -162,7 +148,7 @@ class Reader:
 
         # 1. Validate header (magic + version)
         hdr_raw = self._source.read_at(0, HEADER_SIZE)
-        version = parse_header(hdr_raw)
+        self._version = parse_header(hdr_raw)
 
         # 2. Read footer (last 32 bytes)
         footer_raw = self._source.read_at(sz - FOOTER_SIZE, FOOTER_SIZE)
@@ -176,20 +162,12 @@ class Reader:
         self._metadata_bytes = combined[: footer.metadata_size]
         idx_raw = combined[footer.metadata_size :]
 
-        chunk_count = footer.index_size // INDEX_ENTRY_SIZE
         self._index = parse_index(idx_raw)
-
-        self._header = ParsedHeader(
-            version=version,
-            compressor_id=footer.compressor_id,
-            chunk_count=chunk_count,
-        )
-
         self._compressor = compressor_for_id(footer.compressor_id)
 
     @property
-    def header(self) -> ParsedHeader:
-        return self._header
+    def version(self) -> int:
+        return self._version
 
     @property
     def metadata_bytes(self) -> bytes:
@@ -206,7 +184,7 @@ class Reader:
 
     @property
     def chunk_count(self) -> int:
-        return self._header.chunk_count
+        return len(self._index)
 
     def read_chunk(self, chunk_idx: int) -> bytes:
         """Read and decompress a full chunk, returning raw bytes.

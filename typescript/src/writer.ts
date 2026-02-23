@@ -7,7 +7,7 @@ import {
   INDEX_ENTRY_SIZE,
 } from "./constants.js";
 import type { ChunkCompressor } from "./codec.js";
-import type { ChunkIndexEntry } from "./meta.js";
+import type { ChunkIndexEntry } from "./types.js";
 
 /**
  * Stream-writes an FBC (Frame Binary Container) file.

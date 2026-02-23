@@ -33,9 +33,12 @@ from .constants import (
     INDEX_ENTRY_SIZE,
 )
 from .dtype import PrimitiveDType
+from .types import (
+    ChunkIndexEntry,
+    ParsedFooter,
+)
 from .meta import (
     BoundingBoxesMeta,
-    ChunkIndexEntry,
     DepthMapMeta,
     EmbeddingsMeta,
     FrameMetadata,
@@ -44,8 +47,6 @@ from .meta import (
     GenericMeta,
     Metadata,
     OpticalFlowMeta,
-    ParsedFooter,
-    ParsedHeader,
     PixelVideoMeta,
     PointTracksMeta,
     ScalarSignalsMeta,
@@ -58,7 +59,6 @@ from .meta import (
 from .reader import (
     Reader,
     read_footer,
-    read_header,
     read_index,
     read_metadata_bytes,
 )
@@ -94,7 +94,6 @@ __all__ = [
     "GenericMeta",
     # structural types
     "ChunkIndexEntry",
-    "ParsedHeader",
     "ParsedFooter",
     "FrameReader",
     "FrameWriter",
@@ -118,7 +117,6 @@ __all__ = [
     # writer / reader
     "Writer",
     "Reader",
-    "read_header",
     "read_footer",
     "read_index",
     "read_metadata_bytes",

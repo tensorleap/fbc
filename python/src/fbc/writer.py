@@ -11,7 +11,7 @@ from .constants import (
     FORMAT_VERSION,
     INDEX_ENTRY_SIZE,
 )
-from .meta import ChunkIndexEntry
+from .types import ChunkIndexEntry
 
 
 class Writer:

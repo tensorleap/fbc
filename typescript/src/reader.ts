@@ -10,6 +10,7 @@
  *   1. Read file size
  *   2. Read footer (last 32 bytes) → compressor_id, offsets
  *   3. Read metadata + index in one shot (contiguous)
+ *   4. Validate header magic (8 bytes)
  *
  * ```ts
  * const r = await Reader.open(new FileSource("data.fbc"));
@@ -22,10 +23,9 @@ import {
   HEADER_SIZE,
   FOOTER_SIZE,
   FORMAT_VERSION,
-  INDEX_ENTRY_SIZE,
 } from "./constants.js";
 import { compressorForId, type ChunkCompressor } from "./codec.js";
-import type { ChunkIndexEntry, ParsedHeader } from "./meta.js";
+import type { ChunkIndexEntry } from "./types.js";
 import { readHeaderFromBuffer, readFooterFromBuffer, parseIndexBuffer } from "./format.js";
 import type { DataSource } from "./source.js";
 
@@ -35,7 +35,7 @@ export interface ReaderOptions {
 }
 
 export class Reader {
-  readonly header: ParsedHeader;
+  readonly version: number;
   readonly metadataBytes: Uint8Array;
   readonly index: ChunkIndexEntry[];
   readonly compressor: ChunkCompressor;
@@ -46,14 +46,14 @@ export class Reader {
 
   private constructor(
     source: DataSource,
-    header: ParsedHeader,
+    version: number,
     metadataBytes: Uint8Array,
     index: ChunkIndexEntry[],
     compressor: ChunkCompressor,
     maxCachedChunks: number,
   ) {
     this.source = source;
-    this.header = header;
+    this.version = version;
     this.metadataBytes = metadataBytes;
     this.index = index;
     this.compressor = compressor;
@@ -82,22 +82,14 @@ export class Reader {
 
     const metadataBytes = combined.subarray(0, footer.metadataSize);
     const idxBuf = combined.subarray(footer.metadataSize);
-
     const index = parseIndexBuffer(idxBuf);
-    const chunkCount = footer.indexSize / INDEX_ENTRY_SIZE;
-
-    const header: ParsedHeader = {
-      version,
-      compressorId: footer.compressorId,
-      chunkCount,
-    };
 
     const compressor = compressorForId(footer.compressorId);
-    return new Reader(source, header, metadataBytes, index, compressor, opts?.maxCachedChunks ?? 0);
+    return new Reader(source, version, metadataBytes, index, compressor, opts?.maxCachedChunks ?? 0);
   }
 
   get chunkCount(): number {
-    return this.header.chunkCount;
+    return this.index.length;
   }
 
   async readChunk(chunkIdx: number): Promise<Uint8Array> {

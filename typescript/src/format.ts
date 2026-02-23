@@ -12,7 +12,7 @@ import {
   bytesEqual,
   viewOf,
 } from "./constants.js";
-import type { ChunkIndexEntry } from "./meta.js";
+import type { ChunkIndexEntry } from "./types.js";
 
 /**
  * Parse the 8-byte header, return the format version.
