@@ -326,7 +326,7 @@ def _unpack_flat(dt: PrimitiveDType, raw: bytes) -> List[Any]:
 
 
 # ──────────────────────────────────────────────────────────────────────────
-# Chunk index entry + parsed header (unchanged structural types)
+# Chunk index entry + parsed header / footer (structural types)
 # ──────────────────────────────────────────────────────────────────────────
 
 @dataclass(frozen=True)
@@ -341,6 +341,15 @@ class ParsedHeader:
     version: int
     compressor_id: int
     chunk_count: int
+
+
+@dataclass(frozen=True)
+class ParsedFooter:
+    compressor_id: int
+    metadata_offset: int
+    metadata_size: int
+    index_offset: int
+    index_size: int
 
 
 # ──────────────────────────────────────────────────────────────────────────

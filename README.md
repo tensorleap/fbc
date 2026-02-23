@@ -14,8 +14,8 @@ Reference implementations are provided in Python and TypeScript. The on-disk for
 | Goal | How the format achieves it |
 |---|---|
 | **Random access** | An index table at the end of the file maps every chunk's byte offset. Jump to any frame without scanning from the start. |
-| **HTTP Range friendly** | Footer (32 B) + index + metadata all live at the tail. A remote client needs 2–3 small Range requests to discover the file structure before fetching frame data. |
-| **Streaming writes** | Write frames sequentially; the header is patched and the index/metadata are appended on finalize. No need to know the total frame count up front. |
+| **HTTP Range friendly** | Footer (32 B) + index + metadata all live at the tail. A remote client needs just 2 small Range requests (footer, then metadata+index) to discover the file structure before fetching frame data. |
+| **Streaming writes** | Write frames sequentially; everything is append-only. The header is just magic + version, and the footer/index/metadata are appended on finalize. No seek-back patching needed. |
 | **Chunk compression** | Frames are grouped into independently compressed chunks. Seek to any frame without decompressing the entire file. Codec is pluggable (zlib, zstd, lz4, snappy, brotli, or none). |
 | **Flexible metadata** | A versioned JSON metadata section at the end of the file describes the schema type, dimensions, dtype, and arbitrary user-defined fields. |
 | **Custom extensibility** | Metadata is an interface — implement `encode_frame` / `decode_frame` and register your type to get full typed read/write support. |
@@ -25,7 +25,7 @@ Reference implementations are provided in Python and TypeScript. The on-disk for
 
 ```
 ┌──────────────────────────┐
-│  Header       (64 bytes) │  magic "FBCF", format version, compressor ID, chunk count
+│  Header        (8 bytes) │  magic "FBCF", format version (v3)
 ├──────────────────────────┤
 │  Chunk 0      (variable) │  compressed frame data
 │  Chunk 1      (variable) │
@@ -36,13 +36,19 @@ Reference implementations are provided in Python and TypeScript. The on-disk for
 ├──────────────────────────┤
 │  Index table  (variable) │  24 bytes per chunk: byte_offset, compressed_size, uncompressed_size
 ├──────────────────────────┤
-│  Footer       (32 bytes) │  magic "FBCI", metadata offset/size, index offset/size
+│  Footer       (32 bytes) │  magic "FBCI", compressor_id, metadata offset/size, index offset/size
 └──────────────────────────┘
 ```
 
 **Magic bytes** — the first 4 bytes of the file are always `FBCF` (ASCII). The last 32 bytes start with `FBCI`. These make FBC files trivially identifiable by any hex viewer or `file`-type utility.
 
-The header stores only container-level information (compressor ID, chunk count). All frame-level details (frame byte size, chunk frames, fps, dimensions) live in the metadata JSON, keeping the binary container decoupled from schema semantics.
+The header is intentionally minimal (magic + version). Everything needed to read the file — compressor ID, metadata, and the chunk index — lives at the tail. This means a reader only needs to:
+
+1. Know the file size
+2. Read the footer (last 32 bytes) → get compressor ID, metadata/index offsets
+3. Read metadata + index in one shot (they're contiguous)
+
+The chunk count is derived from `index_size / 24`. All frame-level details (frame byte size, chunk frames, fps, dimensions) live in the metadata JSON, keeping the binary container decoupled from schema semantics.
 
 ## Architecture
 
@@ -229,7 +235,7 @@ The `/browser` entry point exports everything except the file-based `Writer` and
 | 4  | snappy | `python-snappy` | — | Speed-first, low-latency streaming |
 | 5  | brotli | `brotli` | — | Excellent ratio, great for HTTP delivery |
 
-The codec ID is stored in the file header so the reader knows which decompressor to use.
+The codec ID is stored in the footer so the reader knows which decompressor to use.
 
 ## Serve over HTTP
 

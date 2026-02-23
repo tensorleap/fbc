@@ -163,10 +163,10 @@ class TestLowLevelReaders:
         hdr = read_header(buf)
         assert hdr.chunk_count == 3
 
-        meta_off, meta_sz, idx_off, idx_sz = read_footer(buf)
-        assert meta_off > 0
-        assert meta_sz > 0
-        assert idx_off > meta_off
+        footer = read_footer(buf)
+        assert footer.metadata_offset > 0
+        assert footer.metadata_size > 0
+        assert footer.index_offset > footer.metadata_offset
 
         raw_meta = read_metadata_bytes(buf)
         restored = metadata_from_json_bytes(raw_meta)

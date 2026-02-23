@@ -44,6 +44,7 @@ from .meta import (
     GenericMeta,
     Metadata,
     OpticalFlowMeta,
+    ParsedFooter,
     ParsedHeader,
     PixelVideoMeta,
     PointTracksMeta,
@@ -94,6 +95,7 @@ __all__ = [
     # structural types
     "ChunkIndexEntry",
     "ParsedHeader",
+    "ParsedFooter",
     "FrameReader",
     "FrameWriter",
     # codec

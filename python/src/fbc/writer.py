@@ -1,8 +1,7 @@
 from __future__ import annotations
 
-import io
 import struct
-from typing import BinaryIO, List, Optional, Sequence
+from typing import BinaryIO, List, Sequence
 
 from .codec import ChunkCompressor
 from .constants import (
@@ -45,7 +44,7 @@ class Writer:
 
         self._chunks: List[ChunkIndexEntry] = []
 
-        self._write_header_placeholder()
+        self._write_header()
 
     # -- context manager ----------------------------------------------------
 
@@ -91,7 +90,7 @@ class Writer:
         *,
         metadata: bytes = b"{}",
     ) -> Sequence[ChunkIndexEntry]:
-        """Write metadata, index, footer and patch the header.
+        """Write metadata, index, and footer.
 
         The metadata blob is provided here — after all chunks have been
         written — so it can include summary data computed during writing.
@@ -115,21 +114,15 @@ class Writer:
 
         # --- footer (32 bytes) ---
         footer = struct.pack(
-            "<4sQIQII",
+            "<4sIQIQI",
             FOOTER_MAGIC,
+            self._compressor.compressor_id(),
             metadata_offset,
             metadata_size,
             index_offset,
             index_size,
-            0,  # reserved u32
         )
         self._out.write(footer)
-
-        # --- patch header ---
-        self._patch_header(
-            compressor_id=self._compressor.compressor_id(),
-            chunk_count=self.chunk_count,
-        )
 
         self._out.flush()
         return list(self._chunks)
@@ -142,28 +135,10 @@ class Writer:
             raise RuntimeError("Output stream must be seekable/tellable")
         return pos
 
-    def _seek(self, pos: int) -> None:
-        self._out.seek(pos, io.SEEK_SET)
-
-    def _write_header_placeholder(self) -> None:
-        header = bytearray(HEADER_SIZE)
-        struct.pack_into("<4sI", header, 0, HEADER_MAGIC, FORMAT_VERSION)
-        # offsets 8..27 are all patched at finalize
-
+    def _write_header(self) -> None:
         if self._tell() != 0:
             raise RuntimeError("Writer must begin at position 0")
-        self._out.write(header)
-
-    def _patch_header(
-        self,
-        *,
-        compressor_id: int,
-        chunk_count: int,
-    ) -> None:
-        cur = self._tell()
-        self._seek(8)
-        self._out.write(struct.pack("<II", compressor_id, chunk_count))
-        self._seek(cur)
+        self._out.write(struct.pack("<4sI", HEADER_MAGIC, FORMAT_VERSION))
 
     @staticmethod
     def _build_index_bytes(entries: Sequence[ChunkIndexEntry]) -> bytes:

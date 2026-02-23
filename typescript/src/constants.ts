@@ -2,7 +2,7 @@
  * FBC (Frame Binary Container) — format constants.
  *
  * Layout:
- *   [Header 64B] [Chunk blobs…] [Metadata JSON] [Index table] [Footer 32B]
+ *   [Header 8B] [Chunk blobs…] [Metadata JSON] [Index table] [Footer 32B]
  *
  * All multi-byte integers are LITTLE-ENDIAN.
  */
@@ -13,9 +13,9 @@ export const HEADER_MAGIC = new Uint8Array([0x46, 0x42, 0x43, 0x46]);
 /** ASCII "FBCI" */
 export const FOOTER_MAGIC = new Uint8Array([0x46, 0x42, 0x43, 0x49]);
 
-export const FORMAT_VERSION = 2;
+export const FORMAT_VERSION = 3;
 
-export const HEADER_SIZE = 64;
+export const HEADER_SIZE = 8;
 export const FOOTER_SIZE = 32;
 export const INDEX_ENTRY_SIZE = 24;
 

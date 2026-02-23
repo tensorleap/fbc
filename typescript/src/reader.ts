@@ -6,6 +6,11 @@
  * decompresses chunks.  Frame extraction is the metadata layer's
  * responsibility.
  *
+ * Reading flow:
+ *   1. Read file size
+ *   2. Read footer (last 32 bytes) → compressor_id, offsets
+ *   3. Read metadata + index in one shot (contiguous)
+ *
  * ```ts
  * const r = await Reader.open(new FileSource("data.fbc"));
  * const meta = metaFromJsonBytes(r.metadataBytes);
@@ -16,6 +21,7 @@
 import {
   HEADER_SIZE,
   FOOTER_SIZE,
+  FORMAT_VERSION,
   INDEX_ENTRY_SIZE,
 } from "./constants.js";
 import { compressorForId, type ChunkCompressor } from "./codec.js";
@@ -58,18 +64,35 @@ export class Reader {
   static async open(source: DataSource, opts?: ReaderOptions): Promise<Reader> {
     const sz = await source.fileSize();
 
+    // 1. Validate header (magic + version)
     const headerBuf = await source.readAt(0, HEADER_SIZE);
-    const header = readHeaderFromBuffer(headerBuf);
+    const version = readHeaderFromBuffer(headerBuf);
+    if (version !== FORMAT_VERSION) {
+      throw new Error(`Unsupported version: ${version}`);
+    }
 
+    // 2. Read footer (last 32 bytes)
     const footerBuf = await source.readAt(sz - FOOTER_SIZE, FOOTER_SIZE);
     const footer = readFooterFromBuffer(footerBuf);
 
-    const metadataBytes = await source.readAt(footer.metadataOffset, footer.metadataSize);
+    // 3. Read metadata + index in a single I/O (contiguous)
+    const combinedStart = footer.metadataOffset;
+    const combinedEnd = footer.indexOffset + footer.indexSize;
+    const combined = await source.readAt(combinedStart, combinedEnd - combinedStart);
 
-    const idxBuf = await source.readAt(footer.indexOffset, footer.indexSize);
-    const index = parseIndexBuffer(idxBuf, header.chunkCount);
+    const metadataBytes = combined.subarray(0, footer.metadataSize);
+    const idxBuf = combined.subarray(footer.metadataSize);
 
-    const compressor = compressorForId(header.compressorId);
+    const index = parseIndexBuffer(idxBuf);
+    const chunkCount = footer.indexSize / INDEX_ENTRY_SIZE;
+
+    const header: ParsedHeader = {
+      version,
+      compressorId: footer.compressorId,
+      chunkCount,
+    };
+
+    const compressor = compressorForId(footer.compressorId);
     return new Reader(source, header, metadataBytes, index, compressor, opts?.maxCachedChunks ?? 0);
   }
 
@@ -85,7 +108,6 @@ export class Reader {
     if (this.maxCachedChunks > 0) {
       const cached = this.chunkCache.get(chunkIdx);
       if (cached !== undefined) {
-        // Move to end (most-recently used) by re-inserting
         this.chunkCache.delete(chunkIdx);
         this.chunkCache.set(chunkIdx, cached);
         return cached;
@@ -99,7 +121,6 @@ export class Reader {
     if (this.maxCachedChunks > 0) {
       this.chunkCache.set(chunkIdx, data);
       if (this.chunkCache.size > this.maxCachedChunks) {
-        // Evict the oldest entry (first key in insertion order)
         const oldest = this.chunkCache.keys().next().value!;
         this.chunkCache.delete(oldest);
       }

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import struct
 from collections import OrderedDict
-from typing import BinaryIO, Dict, List, Optional, Union
+from typing import BinaryIO, List, Union
 
 from .codec import ChunkCompressor, compressor_for_id
 from .constants import (
@@ -13,7 +13,7 @@ from .constants import (
     FORMAT_VERSION,
     INDEX_ENTRY_SIZE,
 )
-from .meta import ChunkIndexEntry, ParsedHeader
+from .meta import ChunkIndexEntry, ParsedFooter, ParsedHeader
 from .source import DataSource, FileSource
 
 
@@ -21,7 +21,8 @@ from .source import DataSource, FileSource
 # Pure-buffer parse helpers (no I/O)
 # ---------------------------------------------------------------------------
 
-def parse_header(raw: bytes) -> ParsedHeader:
+def parse_header(raw: bytes) -> int:
+    """Validate the header and return the format version."""
     if len(raw) < HEADER_SIZE:
         raise ValueError("Buffer too small for header")
 
@@ -31,29 +32,34 @@ def parse_header(raw: bytes) -> ParsedHeader:
     if version != FORMAT_VERSION:
         raise ValueError(f"Unsupported version: {version}")
 
-    compressor_id = struct.unpack_from("<I", raw, 8)[0]
-    chunk_count = struct.unpack_from("<I", raw, 12)[0]
-
-    return ParsedHeader(
-        version=version,
-        compressor_id=compressor_id,
-        chunk_count=chunk_count,
-    )
+    return version
 
 
-def parse_footer(raw: bytes) -> tuple[int, int, int, int]:
-    """Return (metadata_offset, metadata_size, index_offset, index_size)."""
+def parse_footer(raw: bytes) -> ParsedFooter:
+    """Parse the 32-byte footer."""
     if len(raw) < FOOTER_SIZE:
         raise ValueError("Buffer too small for footer")
-    magic, meta_off, meta_sz, idx_off, idx_sz, _reserved = struct.unpack(
-        "<4sQIQII", raw
+    magic, comp_id, meta_off, meta_sz, idx_off, idx_sz = struct.unpack(
+        "<4sIQIQI", raw
     )
     if magic != FOOTER_MAGIC:
         raise ValueError(f"Bad footer magic: {magic!r}")
-    return meta_off, meta_sz, idx_off, idx_sz
+    return ParsedFooter(
+        compressor_id=comp_id,
+        metadata_offset=meta_off,
+        metadata_size=meta_sz,
+        index_offset=idx_off,
+        index_size=idx_sz,
+    )
 
 
-def parse_index(raw: bytes, chunk_count: int) -> List[ChunkIndexEntry]:
+def parse_index(raw: bytes) -> List[ChunkIndexEntry]:
+    """Parse the index table. chunk_count is derived from the buffer length."""
+    if len(raw) % INDEX_ENTRY_SIZE != 0:
+        raise ValueError(
+            f"Index buffer size {len(raw)} is not a multiple of {INDEX_ENTRY_SIZE}"
+        )
+    chunk_count = len(raw) // INDEX_ENTRY_SIZE
     entries: List[ChunkIndexEntry] = []
     off = 0
     for _ in range(chunk_count):
@@ -70,39 +76,43 @@ def parse_index(raw: bytes, chunk_count: int) -> List[ChunkIndexEntry]:
 
 
 # ---------------------------------------------------------------------------
-# Convenience wrappers that read from a BinaryIO (backward-compat)
+# Convenience wrappers that read from a BinaryIO
 # ---------------------------------------------------------------------------
 
 def read_header(fp: BinaryIO) -> ParsedHeader:
+    """Read the header + footer and return a combined :class:`ParsedHeader`."""
     fp.seek(0)
-    return parse_header(fp.read(HEADER_SIZE))
+    version = parse_header(fp.read(HEADER_SIZE))
+
+    fp.seek(-FOOTER_SIZE, 2)
+    footer = parse_footer(fp.read(FOOTER_SIZE))
+
+    return ParsedHeader(
+        version=version,
+        compressor_id=footer.compressor_id,
+        chunk_count=footer.index_size // INDEX_ENTRY_SIZE,
+    )
 
 
-def read_footer(fp: BinaryIO) -> tuple[int, int, int, int]:
+def read_footer(fp: BinaryIO) -> ParsedFooter:
     fp.seek(-FOOTER_SIZE, 2)
     return parse_footer(fp.read(FOOTER_SIZE))
 
 
 def read_metadata_bytes(fp: BinaryIO) -> bytes:
     """Read the raw metadata section as bytes (opaque JSON blob)."""
-    meta_off, meta_sz, _, _ = read_footer(fp)
-    fp.seek(meta_off)
-    raw = fp.read(meta_sz)
-    if len(raw) != meta_sz:
+    footer = read_footer(fp)
+    fp.seek(footer.metadata_offset)
+    raw = fp.read(footer.metadata_size)
+    if len(raw) != footer.metadata_size:
         raise ValueError("Metadata section truncated")
     return raw
 
 
 def read_index(fp: BinaryIO) -> list[ChunkIndexEntry]:
-    hdr = read_header(fp)
-    _, _, idx_off, idx_sz = read_footer(fp)
-
-    expected = hdr.chunk_count * INDEX_ENTRY_SIZE
-    if idx_sz != expected:
-        raise ValueError(f"Index size mismatch: footer={idx_sz}, expected={expected}")
-
-    fp.seek(idx_off)
-    return parse_index(fp.read(idx_sz), hdr.chunk_count)
+    footer = read_footer(fp)
+    fp.seek(footer.index_offset)
+    return parse_index(fp.read(footer.index_size))
 
 
 # ---------------------------------------------------------------------------
@@ -119,6 +129,11 @@ class Reader:
     The reader handles the binary container only — it reads and
     decompresses chunks.  Frame extraction is the metadata layer's
     responsibility.
+
+    Reading flow:
+      1. Read file size
+      2. Read footer (last 32 bytes) → compressor_id, offsets
+      3. Read metadata + index in one shot (contiguous)
 
     Usage::
 
@@ -145,21 +160,32 @@ class Reader:
 
         sz = self._source.file_size()
 
+        # 1. Validate header (magic + version)
         hdr_raw = self._source.read_at(0, HEADER_SIZE)
-        self._header = parse_header(hdr_raw)
+        version = parse_header(hdr_raw)
 
+        # 2. Read footer (last 32 bytes)
         footer_raw = self._source.read_at(sz - FOOTER_SIZE, FOOTER_SIZE)
-        meta_off, meta_sz, idx_off, idx_sz = parse_footer(footer_raw)
+        footer = parse_footer(footer_raw)
 
-        self._metadata_bytes = self._source.read_at(meta_off, meta_sz)
+        # 3. Read metadata + index in a single I/O (they're contiguous)
+        combined_start = footer.metadata_offset
+        combined_end = footer.index_offset + footer.index_size
+        combined = self._source.read_at(combined_start, combined_end - combined_start)
 
-        idx_raw = self._source.read_at(idx_off, idx_sz)
-        expected = self._header.chunk_count * INDEX_ENTRY_SIZE
-        if idx_sz != expected:
-            raise ValueError(f"Index size mismatch: footer={idx_sz}, expected={expected}")
-        self._index = parse_index(idx_raw, self._header.chunk_count)
+        self._metadata_bytes = combined[: footer.metadata_size]
+        idx_raw = combined[footer.metadata_size :]
 
-        self._compressor = compressor_for_id(self._header.compressor_id)
+        chunk_count = footer.index_size // INDEX_ENTRY_SIZE
+        self._index = parse_index(idx_raw)
+
+        self._header = ParsedHeader(
+            version=version,
+            compressor_id=footer.compressor_id,
+            chunk_count=chunk_count,
+        )
+
+        self._compressor = compressor_for_id(footer.compressor_id)
 
     @property
     def header(self) -> ParsedHeader:

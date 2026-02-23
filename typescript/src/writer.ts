@@ -44,7 +44,7 @@ export class Writer {
     this.compressor = compressor;
     this.pos = 0;
 
-    this.writeHeaderPlaceholder();
+    this.writeHeader();
   }
 
   get currentChunkCount(): number {
@@ -87,15 +87,12 @@ export class Writer {
     const footer = new Uint8Array(32);
     const fv = new DataView(footer.buffer);
     footer.set(FOOTER_MAGIC, 0);
-    fv.setBigUint64(4, BigInt(metadataOffset), true);
-    fv.setUint32(12, metadataSize, true);
-    fv.setBigUint64(16, BigInt(indexOffset), true);
-    fv.setUint32(24, indexSize, true);
-    fv.setUint32(28, 0, true);
+    fv.setUint32(4, this.compressor.compressorId(), true);
+    fv.setBigUint64(8, BigInt(metadataOffset), true);
+    fv.setUint32(16, metadataSize, true);
+    fv.setBigUint64(20, BigInt(indexOffset), true);
+    fv.setUint32(28, indexSize, true);
     this.writeAt(this.pos, footer);
-
-    // patch header
-    this.patchHeader();
 
     fs.fsyncSync(this.fd);
     fs.closeSync(this.fd);
@@ -109,21 +106,12 @@ export class Writer {
     this.pos = offset + data.length;
   }
 
-  private writeHeaderPlaceholder(): void {
+  private writeHeader(): void {
     const header = new Uint8Array(HEADER_SIZE);
     const hv = new DataView(header.buffer);
     header.set(HEADER_MAGIC, 0);
     hv.setUint32(4, FORMAT_VERSION, true);
-    // offsets 8..27 are all patched at finalize
     this.writeAt(0, header);
-  }
-
-  private patchHeader(): void {
-    const patch = new Uint8Array(8);
-    const pv = new DataView(patch.buffer);
-    pv.setUint32(0, this.compressor.compressorId(), true);   // offset 8
-    pv.setUint32(4, this.chunks.length, true);                // offset 12
-    fs.writeSync(this.fd, patch, 0, 8, 8);
   }
 
   private buildIndexBytes(): Uint8Array {

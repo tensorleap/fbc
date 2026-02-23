@@ -37,7 +37,7 @@ export {
   ScalarSignalsMeta,
   GenericMeta,
 } from "./meta.js";
-export type { Metadata, FrameMetadata, MetadataClass, ChunkIndexEntry, ChunkReader, ParsedHeader } from "./meta.js";
+export type { Metadata, FrameMetadata, MetadataClass, ChunkIndexEntry, ChunkReader, ParsedHeader, ParsedFooter } from "./meta.js";
 
 export {
   NoopCompressor,

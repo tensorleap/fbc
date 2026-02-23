@@ -299,6 +299,14 @@ export interface ParsedHeader {
   chunkCount: number;
 }
 
+export interface ParsedFooter {
+  compressorId: number;
+  metadataOffset: number;
+  metadataSize: number;
+  indexOffset: number;
+  indexSize: number;
+}
+
 // ──────────────────────────────────────────────────────────────────────────
 // Built-in metadata types
 // ──────────────────────────────────────────────────────────────────────────
