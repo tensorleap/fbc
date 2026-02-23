@@ -17,7 +17,7 @@ export const FORMAT_VERSION = 2;
 
 export const HEADER_SIZE = 64;
 export const FOOTER_SIZE = 32;
-export const INDEX_ENTRY_SIZE = 32;
+export const INDEX_ENTRY_SIZE = 24;
 
 /** Compare two byte arrays for equality. */
 export function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {

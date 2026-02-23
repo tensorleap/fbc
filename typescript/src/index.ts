@@ -1,5 +1,5 @@
 /**
- * Node.js entry point — exports everything including file-based Writer/Reader.
+ * Node.js entry point — exports everything including file-based Writer/FileSource.
  *
  * For browser-only code, import from `@tensorleap/fbc/browser` instead.
  */
@@ -25,6 +25,9 @@ export {
   metadataFromDict,
   registerMetadata,
   registeredTypes,
+  FrameMetadataBase,
+  FrameReader,
+  FrameWriter,
   PixelVideoMeta,
   DepthMapMeta,
   OpticalFlowMeta,
@@ -34,7 +37,7 @@ export {
   ScalarSignalsMeta,
   GenericMeta,
 } from "./meta.js";
-export type { Metadata, MetadataClass, ChunkIndexEntry, ParsedHeader } from "./meta.js";
+export type { Metadata, FrameMetadata, MetadataClass, ChunkIndexEntry, ChunkReader, ParsedHeader } from "./meta.js";
 
 export {
   NoopCompressor,
@@ -48,6 +51,12 @@ export type { ChunkCompressor } from "./codec.js";
 export { readHeaderFromBuffer, readFooterFromBuffer, parseIndexBuffer } from "./format.js";
 export type { FooterInfo } from "./format.js";
 
+export { BufferSource, DefaultHttpFetcher, HttpSource } from "./source.js";
+export type { DataSource, HttpFetcher } from "./source.js";
+
+export { FileSource } from "./source-file.js";
+
 export { Writer } from "./writer.js";
+export type { FinalizeOptions } from "./writer.js";
 export { Reader } from "./reader.js";
-export { HttpReader } from "./reader-http.js";
+export type { ReaderOptions } from "./reader.js";

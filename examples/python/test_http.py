@@ -37,9 +37,8 @@ def _write_test_file(path):
         dtype=PrimitiveDType("u1"), _chunk_frames=4,
     )
     buf = io.BytesIO()
-    with Writer(buf, meta, ZlibCompressor(level=1)) as w:
-        for i in range(20):
-            w.append_frame(bytes([i & 0xFF] * meta.frame_byte_size))
+    with meta.writer(Writer(buf, ZlibCompressor(level=1))) as fw:
+        fw.write_many(bytes([i & 0xFF] * meta.frame_byte_size) for i in range(20))
     path.write_bytes(buf.getvalue())
 
 
@@ -111,7 +110,7 @@ class TestRangeServer:
         )
         with urllib.request.urlopen(req) as resp:
             meta_json = resp.read()
-        assert b"schema_type" in meta_json
+        assert b'"type"' in meta_json
 
         req = urllib.request.Request(
             url, headers={"Range": f"bytes={idx_off}-{idx_off + idx_sz - 1}"}

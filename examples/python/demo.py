@@ -22,6 +22,7 @@ from fbc import (
     PixelVideoMeta,
     PointTracksMeta,
     EmbeddingsMeta,
+    metadata_from_json_bytes,
 )
 
 
@@ -67,18 +68,18 @@ def demo_mask_video(path: str) -> None:
         dtype=PrimitiveDType("u1"), _chunk_frames=60,
     )
     with open(path, "wb+") as f:
-        with Writer(f, meta, ZlibCompressor(level=6)) as w:
-            for i in range(300):
-                w.append_frame(_make_mask_frame(320, 180, i))
+        with meta.writer(Writer(f, ZlibCompressor(level=6))) as fw:
+            fw.write_many(_make_mask_frame(320, 180, i) for i in range(300))
 
     with open(path, "rb") as f:
         reader = Reader(f)
-        m = reader.meta
+        m = metadata_from_json_bytes(reader.metadata_bytes)
+        fr = m.reader(reader)
         print(f"  type   : {m.type} v{m.version}")
         print(f"  size   : {m.width}x{m.height}")
-        print(f"  frames : {reader.frame_count}, frame_size: {reader.frame_byte_size}")
-        print(f"  chunks : {len(reader.index)}")
-        grid = reader.read(0)
+        print(f"  frames : {fr.frame_count}, frame_size={m.frame_byte_size}")
+        print(f"  chunks : {reader.chunk_count}")
+        grid = fr.decode(0)
         print(f"  frame0 : {len(grid)} rows x {len(grid[0])} cols (decoded)")
 
 
@@ -89,18 +90,18 @@ def demo_point_tracks(path: str) -> None:
         user_meta={"source": "synthetic"},
     )
     with open(path, "wb+") as f:
-        with Writer(f, meta, ZlibCompressor(level=4)) as w:
-            for i in range(150):
-                w.append_frame(_make_point_frame(128, 2, i))
+        with meta.writer(Writer(f, ZlibCompressor(level=4))) as fw:
+            fw.write_many(_make_point_frame(128, 2, i) for i in range(150))
 
     with open(path, "rb") as f:
         reader = Reader(f)
-        m = reader.meta
+        m = metadata_from_json_bytes(reader.metadata_bytes)
+        fr = m.reader(reader)
         print(f"  type   : {m.type} v{m.version}")
         print(f"  points : {m.num_points} x {m.point_dim}D")
         print(f"  user   : {m.user_meta}")
-        print(f"  frames : {reader.frame_count}")
-        pts = reader.read(0)
+        print(f"  frames : {fr.frame_count}")
+        pts = fr.decode(0)
         print(f"  frame0 : {len(pts)} points, first=({pts[0][0]:.1f}, {pts[0][1]:.1f})")
 
 
@@ -111,18 +112,18 @@ def demo_embeddings(path: str) -> None:
         user_meta={"model": "example-vit-b16"},
     )
     with open(path, "wb+") as f:
-        with Writer(f, meta, ZlibCompressor(level=3)) as w:
-            for i in range(200):
-                w.append_frame(_make_embed_frame(512, i))
+        with meta.writer(Writer(f, ZlibCompressor(level=3))) as fw:
+            fw.write_many(_make_embed_frame(512, i) for i in range(200))
 
     with open(path, "rb") as f:
         reader = Reader(f)
-        m = reader.meta
+        m = metadata_from_json_bytes(reader.metadata_bytes)
+        fr = m.reader(reader)
         print(f"  type   : {m.type} v{m.version}")
         print(f"  dim    : {m.embedding_dim}")
         print(f"  user   : {m.user_meta}")
-        print(f"  frames : {reader.frame_count}")
-        vec = reader.read(0)
+        print(f"  frames : {fr.frame_count}")
+        vec = fr.decode(0)
         print(f"  frame0 : [{vec[0]:.4f}, {vec[1]:.4f}, ...] (len={len(vec)})")
 
 

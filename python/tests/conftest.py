@@ -5,14 +5,12 @@ import io
 import pytest
 
 from fbc import (
-    Metadata,
     PrimitiveDType,
     PixelVideoMeta,
     PointTracksMeta,
     EmbeddingsMeta,
     Writer,
     ZlibCompressor,
-    NoopCompressor,
 )
 
 
@@ -40,13 +38,10 @@ def embed_meta() -> EmbeddingsMeta:
     )
 
 
-def write_test_file(meta: Metadata, num_frames: int = 20) -> io.BytesIO:
+def write_test_file(meta, num_frames: int = 20) -> io.BytesIO:
     buf = io.BytesIO()
-    compressor = ZlibCompressor(level=1)
-    with Writer(buf, meta, compressor) as w:
-        for i in range(num_frames):
-            frame = bytes([i & 0xFF] * meta.frame_byte_size)
-            w.append_frame(frame)
+    with meta.writer(Writer(buf, ZlibCompressor(level=1))) as fw:
+        fw.write_many(bytes([i & 0xFF] * meta.frame_byte_size) for i in range(num_frames))
     buf.seek(0)
     return buf
 

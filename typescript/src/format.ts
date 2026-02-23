@@ -26,10 +26,7 @@ export function readHeaderFromBuffer(buf: Uint8Array): ParsedHeader {
   return {
     version,
     compressorId: v.getUint32(8, true),
-    frameCount: v.getUint32(12, true),
-    chunkCount: v.getUint32(16, true),
-    chunkFrames: v.getUint32(20, true),
-    frameByteSize: v.getUint32(24, true),
+    chunkCount: v.getUint32(12, true),
   };
 }
 
@@ -60,11 +57,9 @@ export function parseIndexBuffer(buf: Uint8Array, chunkCount: number): ChunkInde
   for (let i = 0; i < chunkCount; i++) {
     const off = i * INDEX_ENTRY_SIZE;
     entries.push({
-      startFrame: v.getUint32(off, true),
-      frameCount: v.getUint32(off + 4, true),
-      byteOffset: Number(v.getBigUint64(off + 8, true)),
-      compressedSize: v.getUint32(off + 16, true),
-      uncompressedSize: v.getUint32(off + 20, true),
+      byteOffset: Number(v.getBigUint64(off, true)),
+      compressedSize: v.getUint32(off + 8, true),
+      uncompressedSize: v.getUint32(off + 12, true),
     });
   }
   return entries;

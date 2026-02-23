@@ -86,7 +86,6 @@ class HeatmapMeta(Metadata):
 
     def to_dict(self):
         return {"type": "heatmap", "version": 1, "dtype": self._dtype.code,
-                "frame_byte_size": self.frame_byte_size,
                 "chunk_frames": self._cf, "fps": self._fps,
                 "width": self._w, "height": self._h}
 
@@ -111,6 +110,10 @@ Once registered, `metadata_from_dict` (and therefore `Reader`) will automaticall
 
 ## Quick start
 
+The reader and writer are **generic** — they handle fixed-size byte frames
+grouped into compressed chunks and know nothing about metadata semantics.
+Metadata is a separate layer that knows how to encode/decode the bytes.
+
 ### Python
 
 ```bash
@@ -118,29 +121,32 @@ pip install fbc
 ```
 
 ```python
-from fbc import Writer, Reader, ZlibCompressor, PrimitiveDType, PixelVideoMeta
+from fbc import (
+    Writer, Reader, ZlibCompressor, PrimitiveDType,
+    PixelVideoMeta, metadata_to_json_bytes, metadata_from_json_bytes,
+)
 
 meta = PixelVideoMeta(
     width=1920, height=1080, _fps=30.0,
     dtype=PrimitiveDType("u1"), _chunk_frames=60,
 )
+meta_bytes = metadata_to_json_bytes(meta)
 
-# Write (raw bytes)
+# Write
 with open("masks.fbc", "wb+") as f:
-    with Writer(f, meta, ZlibCompressor()) as w:
+    with Writer(f, meta.frame_byte_size, meta.chunk_frames,
+                ZlibCompressor(), metadata=meta_bytes) as w:
         for frame_bytes in raw_frames:
             w.append_frame(frame_bytes)
-
-# Write (typed — encode_frame is called automatically)
-with open("masks.fbc", "wb+") as f:
-    with Writer(f, meta, ZlibCompressor()) as w:
-        w.append(pixel_grid)   # list[list[int]]
+        # or encode structured data via metadata:
+        w.append_frame(meta.encode_frame(pixel_grid))
 
 # Read
 with open("masks.fbc", "rb") as f:
-    reader = Reader(f)
-    raw   = reader.read_frame(42)   # bytes
-    grid  = reader.read(42)         # list[list[int]], decoded
+    r = Reader(f)
+    meta = metadata_from_json_bytes(r.metadata_bytes)
+    raw  = r.read_frame(42)              # bytes
+    grid = meta.decode_frame(raw)        # list[list[int]]
 ```
 
 ### TypeScript / JavaScript
@@ -150,34 +156,39 @@ npm install @tensorleap/fbc
 ```
 
 ```typescript
-import { Writer, Reader, ZlibCompressor, PixelVideoMeta, dtype } from "@tensorleap/fbc";
+import {
+  Writer, Reader, ZlibCompressor,
+  PixelVideoMeta, metaToJsonBytes, metaFromJsonBytes, dtype,
+} from "@tensorleap/fbc";
 
 const meta = new PixelVideoMeta(1920, 1080, 30, dtype("u1"), 60);
+const metaBytes = metaToJsonBytes(meta);
 
 // Write (Node.js)
-const w = new Writer("masks.fbc", meta, new ZlibCompressor());
+const w = new Writer("masks.fbc", meta.frameByteSize, meta.chunkFrames,
+                     new ZlibCompressor(), metaBytes);
 for (const frame of frames) w.appendFrame(frame);
+// or encode via metadata:  w.appendFrame(meta.encodeFrame(pixelGrid));
 w.finalize();
-
-// Write (typed)
-w.append(pixelGrid);  // number[][]
 
 // Read (local, Node.js)
 const r = new Reader("masks.fbc");
-const raw  = r.readFrame(42);   // Uint8Array
-const grid = r.read(42);        // number[][]
+const restored = metaFromJsonBytes(r.metadataBytes) as PixelVideoMeta;
+const raw  = r.readFrame(42);                    // Uint8Array
+const grid = restored.decodeFrame(raw);           // number[][]
 r.close();
 
 // Read (remote — works in both Node.js and browsers)
-import { HttpReader } from "@tensorleap/fbc";  // or "@tensorleap/fbc/browser"
+import { HttpReader, metaFromJsonBytes } from "@tensorleap/fbc";
 const remote = await HttpReader.open("https://cdn.example.com/masks.fbc");
+const remoteMeta = metaFromJsonBytes(remote.metadataBytes);
 const remoteFrame = await remote.readFrame(42);
 ```
 
 #### Browser usage
 
 ```typescript
-import { HttpReader, PixelVideoMeta, ZlibCompressor } from "@tensorleap/fbc/browser";
+import { HttpReader, metaFromJsonBytes, ZlibCompressor } from "@tensorleap/fbc/browser";
 ```
 
 The `/browser` entry point exports everything except the file-based `Writer` and `Reader` (which require `node:fs`). Bundlers that support the `"browser"` condition in `package.json` resolve the main import automatically.

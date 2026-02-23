@@ -1,4 +1,4 @@
-"""Write -> read round-trip tests for various schema types and typed API."""
+"""Write -> read round-trip tests for various schema types."""
 
 from __future__ import annotations
 
@@ -16,31 +16,35 @@ from fbc import (
     read_header,
     read_footer,
     read_index,
-    read_metadata,
+    read_metadata_bytes,
+    metadata_from_json_bytes,
 )
+
+
+def _write(meta, compressor, frames):
+    """Write frames to a BytesIO via meta.writer(), return BytesIO at 0."""
+    buf = io.BytesIO()
+    with meta.writer(Writer(buf, compressor)) as fw:
+        fw.write_many(frames)
+    buf.seek(0)
+    return buf
 
 
 def _roundtrip(meta, compressor, num_frames=12):
     """Write num_frames, read them all back, assert equality."""
-    frames_written: list[bytes] = []
-    buf = io.BytesIO()
-
-    with Writer(buf, meta, compressor) as w:
-        for i in range(num_frames):
-            frame = bytes([(i + j) & 0xFF for j in range(meta.frame_byte_size)])
-            w.append_frame(frame)
-            frames_written.append(frame)
-
-    buf.seek(0)
+    raw_frames = [
+        bytes([(i + j) & 0xFF for j in range(meta.frame_byte_size)])
+        for i in range(num_frames)
+    ]
+    buf = _write(meta, compressor, raw_frames)
     reader = Reader(buf)
 
-    assert reader.frame_count == num_frames
-    assert reader.frame_byte_size == meta.frame_byte_size
-    assert reader.meta.type == meta.type
-    assert reader.meta.version == meta.version
+    restored = metadata_from_json_bytes(reader.metadata_bytes)
+    assert restored.type == meta.type
+    assert restored.version == meta.version
 
-    for i, expected in enumerate(frames_written):
-        actual = reader.read_frame(i)
+    for i, expected in enumerate(raw_frames):
+        actual = restored.read_frame(reader, i)
         assert actual == expected, f"Frame {i} mismatch"
 
     return reader
@@ -94,64 +98,55 @@ class TestUserMeta:
             dtype=PrimitiveDType("u1"), _chunk_frames=5,
             user_meta={"source": "test", "version": 42},
         )
-        buf = io.BytesIO()
-        with Writer(buf, meta, NoopCompressor()) as w:
-            w.append_frame(b"\x00" * 16)
-
-        buf.seek(0)
+        buf = _write(meta, NoopCompressor(), [b"\x00" * 16])
         reader = Reader(buf)
-        assert reader.meta.user_meta["source"] == "test"
-        assert reader.meta.user_meta["version"] == 42
+        restored = metadata_from_json_bytes(reader.metadata_bytes)
+        assert restored.user_meta["source"] == "test"
+        assert restored.user_meta["version"] == 42
 
 
-class TestTypedAppendRead:
-    """Exercise the typed ``Writer.append`` / ``Reader.read`` API."""
+class TestTypedRoundtrip:
+    """Metadata encode/decode layered on top of generic reader/writer."""
 
-    def test_pixel_video_encode_decode(self):
+    def test_pixel_video(self):
         meta = PixelVideoMeta(
             width=3, height=2, _fps=10.0,
             dtype=PrimitiveDType("u1"), _chunk_frames=4,
         )
         pixels = [[10, 20, 30], [40, 50, 60]]
-        buf = io.BytesIO()
-        with Writer(buf, meta, NoopCompressor()) as w:
-            w.append(pixels)
-            w.append(pixels)
+        buf = _write(meta, NoopCompressor(),
+                     [meta.encode_frame(pixels), meta.encode_frame(pixels)])
 
-        buf.seek(0)
         reader = Reader(buf)
-        decoded = reader.read(0)
+        restored = metadata_from_json_bytes(reader.metadata_bytes)
+        decoded = restored.decode_frame(restored.read_frame(reader, 0))
         assert decoded == pixels
 
-    def test_point_tracks_encode_decode(self):
+    def test_point_tracks(self):
         meta = PointTracksMeta(
             num_points=3, point_dim=2, _fps=5.0,
             dtype=PrimitiveDType("f4"), _chunk_frames=4,
         )
         points = [(1.0, 2.0), (3.0, 4.0), (5.0, 6.0)]
-        buf = io.BytesIO()
-        with Writer(buf, meta, NoopCompressor()) as w:
-            w.append(points)
+        buf = _write(meta, NoopCompressor(), [meta.encode_frame(points)])
 
-        buf.seek(0)
         reader = Reader(buf)
-        decoded = reader.read(0)
+        restored = metadata_from_json_bytes(reader.metadata_bytes)
+        decoded = restored.decode_frame(restored.read_frame(reader, 0))
         for got, expected in zip(decoded, points):
             assert tuple(got) == expected
 
-    def test_embeddings_encode_decode(self):
+    def test_embeddings(self):
         meta = EmbeddingsMeta(
             embedding_dim=4,
             dtype=PrimitiveDType("f4"), _chunk_frames=4,
         )
         vec = [0.1, 0.2, 0.3, 0.4]
-        buf = io.BytesIO()
-        with Writer(buf, meta, NoopCompressor()) as w:
-            w.append(vec)
+        buf = _write(meta, NoopCompressor(), [meta.encode_frame(vec)])
 
-        buf.seek(0)
         reader = Reader(buf)
-        decoded = reader.read(0)
+        restored = metadata_from_json_bytes(reader.metadata_bytes)
+        decoded = restored.decode_frame(restored.read_frame(reader, 0))
         for a, b in zip(decoded, vec):
             assert abs(a - b) < 1e-6
 
@@ -162,48 +157,179 @@ class TestLowLevelReaders:
             width=4, height=2, _fps=10.0,
             dtype=PrimitiveDType("u1"), _chunk_frames=3,
         )
-        buf = io.BytesIO()
-        with Writer(buf, meta, ZlibCompressor()) as w:
-            for i in range(7):
-                w.append_frame(bytes([i] * 8))
+        buf = _write(meta, ZlibCompressor(), [bytes([i] * 8) for i in range(7)])
 
         buf.seek(0)
         hdr = read_header(buf)
-        assert hdr.frame_count == 7
         assert hdr.chunk_count == 3
-        assert hdr.frame_byte_size == 8
 
         meta_off, meta_sz, idx_off, idx_sz = read_footer(buf)
         assert meta_off > 0
         assert meta_sz > 0
         assert idx_off > meta_off
 
-        vm = read_metadata(buf)
-        assert vm.type == "pixel_video"
-        assert isinstance(vm, PixelVideoMeta)
-        assert vm.width == 4
+        raw_meta = read_metadata_bytes(buf)
+        restored = metadata_from_json_bytes(raw_meta)
+        assert restored.type == "pixel_video"
+        assert isinstance(restored, PixelVideoMeta)
+        assert restored.width == 4
 
         idx = read_index(buf)
         assert len(idx) == 3
-        assert idx[0].start_frame == 0
-        assert idx[0].frame_count == 3
-        assert idx[2].frame_count == 1
+        assert idx[0].compressed_size > 0
+        assert idx[0].uncompressed_size == 3 * meta.frame_byte_size
+        assert idx[2].uncompressed_size == 1 * meta.frame_byte_size
 
 
-class TestReadFrames:
-    def test_read_frames_range(self):
+class TestFrameReaderPartialChunk:
+    """FrameReader with a last chunk that is not full."""
+
+    def test_read_all_frames(self):
+        meta = PixelVideoMeta(
+            width=2, height=2, _fps=10.0,
+            dtype=PrimitiveDType("u1"), _chunk_frames=4,
+        )
+        raw_frames = [bytes([i] * meta.frame_byte_size) for i in range(7)]
+        buf = _write(meta, NoopCompressor(), raw_frames)
+
+        reader = Reader(buf)
+        restored = metadata_from_json_bytes(reader.metadata_bytes)
+        fr = restored.reader(reader)
+
+        assert fr.frame_count == 7
+        assert len(fr) == 7
+        assert fr.fps == 10.0
+        assert reader.chunk_count == 2
+
+        for i, expected in enumerate(raw_frames):
+            assert fr.read(i) == expected
+            assert fr[i] == expected
+
+    def test_decode_last_partial_frame(self):
+        meta = PixelVideoMeta(
+            width=3, height=2, _fps=5.0,
+            dtype=PrimitiveDType("u1"), _chunk_frames=3,
+        )
+        pixels = [[10, 20, 30], [40, 50, 60]]
+        raw_frames = [meta.encode_frame(pixels) for _ in range(5)]
+        buf = _write(meta, ZlibCompressor(level=1), raw_frames)
+
+        reader = Reader(buf)
+        restored = metadata_from_json_bytes(reader.metadata_bytes)
+        fr = restored.reader(reader)
+
+        assert fr.frame_count == 5
+        assert reader.chunk_count == 2
+
+        decoded = fr.decode(4)
+        assert decoded == pixels
+
+    def test_iterate(self):
         meta = PixelVideoMeta(
             width=2, height=2, _fps=10.0,
             dtype=PrimitiveDType("u1"), _chunk_frames=3,
         )
-        buf = io.BytesIO()
-        with Writer(buf, meta, NoopCompressor()) as w:
-            for i in range(9):
-                w.append_frame(bytes([i] * 4))
+        raw_frames = [bytes([i] * meta.frame_byte_size) for i in range(10)]
+        buf = _write(meta, NoopCompressor(), raw_frames)
 
-        buf.seek(0)
         reader = Reader(buf)
-        frames = reader.read_frames(2, 5)
-        assert len(frames) == 5
-        for j, f in enumerate(frames):
+        restored = metadata_from_json_bytes(reader.metadata_bytes)
+        fr = restored.reader(reader)
+
+        assert fr.frame_count == 10
+        assert reader.chunk_count == 4
+
+        collected = list(fr)
+        assert len(collected) == 10
+        for i, frame in enumerate(collected):
+            assert frame == raw_frames[i]
+
+    def test_range_across_chunk_boundary(self):
+        meta = PixelVideoMeta(
+            width=2, height=2, _fps=10.0,
+            dtype=PrimitiveDType("u1"), _chunk_frames=3,
+        )
+        raw_frames = [bytes([i] * meta.frame_byte_size) for i in range(7)]
+        buf = _write(meta, NoopCompressor(), raw_frames)
+
+        reader = Reader(buf)
+        restored = metadata_from_json_bytes(reader.metadata_bytes)
+        fr = restored.reader(reader)
+
+        sub = list(fr.range(2, 6))
+        assert len(sub) == 4
+        for j, frame in enumerate(sub):
+            assert frame == raw_frames[2 + j]
+
+    def test_decode_range_partial(self):
+        meta = EmbeddingsMeta(
+            embedding_dim=4,
+            dtype=PrimitiveDType("f4"), _chunk_frames=3,
+        )
+        vecs = [[float(i + d) for d in range(4)] for i in range(5)]
+        raw_frames = [meta.encode_frame(v) for v in vecs]
+        buf = _write(meta, NoopCompressor(), raw_frames)
+
+        reader = Reader(buf)
+        restored = metadata_from_json_bytes(reader.metadata_bytes)
+        fr = restored.reader(reader)
+
+        assert fr.frame_count == 5
+        decoded = list(fr.decode_range(3, 5))
+        assert len(decoded) == 2
+        for d_idx, dec in enumerate(decoded):
+            for a, b in zip(dec, vecs[3 + d_idx]):
+                assert abs(a - b) < 1e-6
+
+    def test_negative_index(self):
+        meta = PixelVideoMeta(
+            width=2, height=2, _fps=10.0,
+            dtype=PrimitiveDType("u1"), _chunk_frames=4,
+        )
+        raw_frames = [bytes([i] * meta.frame_byte_size) for i in range(7)]
+        buf = _write(meta, NoopCompressor(), raw_frames)
+
+        reader = Reader(buf)
+        restored = metadata_from_json_bytes(reader.metadata_bytes)
+        fr = restored.reader(reader)
+
+        assert fr.read(-1) == raw_frames[6]
+        assert fr.read(-7) == raw_frames[0]
+
+    def test_out_of_range(self):
+        meta = PixelVideoMeta(
+            width=2, height=2, _fps=10.0,
+            dtype=PrimitiveDType("u1"), _chunk_frames=4,
+        )
+        raw_frames = [bytes([i] * meta.frame_byte_size) for i in range(7)]
+        buf = _write(meta, NoopCompressor(), raw_frames)
+
+        reader = Reader(buf)
+        restored = metadata_from_json_bytes(reader.metadata_bytes)
+        fr = restored.reader(reader)
+
+        import pytest
+        with pytest.raises(IndexError):
+            fr.read(7)
+        with pytest.raises(IndexError):
+            fr.read(-8)
+
+
+class TestChunkReading:
+    def test_read_chunks_and_extract_frames(self):
+        meta = PixelVideoMeta(
+            width=2, height=2, _fps=10.0,
+            dtype=PrimitiveDType("u1"), _chunk_frames=3,
+        )
+        buf = _write(meta, NoopCompressor(), [bytes([i] * 4) for i in range(9)])
+
+        reader = Reader(buf)
+        restored = metadata_from_json_bytes(reader.metadata_bytes)
+
+        extracted: list[bytes] = []
+        for fi in range(2, 7):
+            extracted.append(restored.read_frame(reader, fi))
+
+        assert len(extracted) == 5
+        for j, f in enumerate(extracted):
             assert f == bytes([2 + j] * 4)

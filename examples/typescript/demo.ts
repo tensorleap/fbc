@@ -12,85 +12,94 @@ import * as path from "node:path";
 import {
   Writer,
   Reader,
+  FileSource,
   ZlibCompressor,
+  PixelVideoMeta,
+  PointTracksMeta,
+  EmbeddingsMeta,
+  metaFromJsonBytes,
   dtype,
-  maskVideoMeta,
-  pointTracksMeta,
-  embeddingsMeta,
 } from "@tensorleap/fbc";
 
-function syntheticFrame(size: number, idx: number): Buffer {
-  const buf = Buffer.alloc(size);
+function syntheticFrame(size: number, idx: number): Uint8Array {
+  const buf = new Uint8Array(size);
   for (let i = 0; i < size; i++) buf[i] = (idx + i) & 0xff;
   return buf;
 }
 
-function demoMaskVideo(dir: string): void {
-  const meta = maskVideoMeta({
-    width: 320, height: 180, fps: 30,
-    dtype: dtype("u1"), chunkFrames: 60,
-  });
+function* generateFrames(size: number, count: number): Iterable<Uint8Array> {
+  for (let i = 0; i < count; i++) yield syntheticFrame(size, i);
+}
+
+async function demoPixelVideo(dir: string): Promise<void> {
+  const meta = new PixelVideoMeta(320, 180, 1, 30, dtype("u1"), 60);
   const p = path.join(dir, "masks.fbc");
-  const w = new Writer(p, meta, new ZlibCompressor(6));
-  for (let i = 0; i < 300; i++) w.appendFrame(syntheticFrame(meta.frameByteSize, i));
-  w.finalize();
+  const fw = meta.writer(new Writer(p, new ZlibCompressor(6)));
+  fw.writeMany(generateFrames(meta.frameByteSize, 300));
+  fw.finalize();
 
-  const r = new Reader(p);
-  console.log(`  schema : ${r.meta.schemaType} v${r.meta.schemaVersion}`);
-  console.log(`  fields :`, r.meta.fields);
-  console.log(`  frames : ${r.frameCount}, frame_size: ${r.frameByteSize}`);
-  console.log(`  chunks : ${r.index.length}`);
-  r.close();
+  const src = new FileSource(p);
+  const r = await Reader.open(src);
+  const m = metaFromJsonBytes(r.metadataBytes) as PixelVideoMeta;
+  const fr = m.reader(r);
+  console.log(`  type   : ${m.type} v${m.version}`);
+  console.log(`  size   : ${m.width}x${m.height}`);
+  console.log(`  frames : ${fr.frameCount}, frame_size=${m.frameByteSize}`);
+  console.log(`  chunks : ${r.chunkCount}`);
+  const grid = await fr.decode(0) as number[][];
+  console.log(`  frame0 : ${grid.length} rows x ${grid[0].length} cols (decoded)`);
+  src.close();
 }
 
-function demoPointTracks(dir: string): void {
-  const meta = pointTracksMeta({
-    numPoints: 128, pointDim: 2, fps: 30,
-    dtype: dtype("f4"), chunkFrames: 60,
-    userMeta: { source: "synthetic" },
-  });
+async function demoPointTracks(dir: string): Promise<void> {
+  const meta = new PointTracksMeta(128, 2, 30, dtype("f4"), 60, { source: "synthetic" });
   const p = path.join(dir, "points.fbc");
-  const w = new Writer(p, meta, new ZlibCompressor(4));
-  for (let i = 0; i < 150; i++) w.appendFrame(syntheticFrame(meta.frameByteSize, i));
-  w.finalize();
+  const fw = meta.writer(new Writer(p, new ZlibCompressor(4)));
+  fw.writeMany(generateFrames(meta.frameByteSize, 150));
+  fw.finalize();
 
-  const r = new Reader(p);
-  console.log(`  schema : ${r.meta.schemaType} v${r.meta.schemaVersion}`);
-  console.log(`  fields :`, r.meta.fields);
-  console.log(`  user   :`, r.meta.userMeta);
-  console.log(`  frames : ${r.frameCount}`);
-  r.close();
+  const src = new FileSource(p);
+  const r = await Reader.open(src);
+  const m = metaFromJsonBytes(r.metadataBytes) as PointTracksMeta;
+  const fr = m.reader(r);
+  console.log(`  type   : ${m.type} v${m.version}`);
+  console.log(`  points : ${m.numPoints} x ${m.pointDim}D`);
+  console.log(`  user   :`, m.userMeta);
+  console.log(`  frames : ${fr.frameCount}`);
+  const pts = await fr.decode(0) as number[][];
+  console.log(`  frame0 : ${pts.length} points, first=(${pts[0][0].toFixed(1)}, ${pts[0][1].toFixed(1)})`);
+  src.close();
 }
 
-function demoEmbeddings(dir: string): void {
-  const meta = embeddingsMeta({
-    embeddingDim: 512,
-    dtype: dtype("f4"), chunkFrames: 100,
-    fps: 10,
-    userMeta: { model: "example-vit-b16" },
-  });
+async function demoEmbeddings(dir: string): Promise<void> {
+  const meta = new EmbeddingsMeta(512, 10, dtype("f4"), 100, { model: "example-vit-b16" });
   const p = path.join(dir, "embeddings.fbc");
-  const w = new Writer(p, meta, new ZlibCompressor(3));
-  for (let i = 0; i < 200; i++) w.appendFrame(syntheticFrame(meta.frameByteSize, i));
-  w.finalize();
+  const fw = meta.writer(new Writer(p, new ZlibCompressor(3)));
+  fw.writeMany(generateFrames(meta.frameByteSize, 200));
+  fw.finalize();
 
-  const r = new Reader(p);
-  console.log(`  schema : ${r.meta.schemaType} v${r.meta.schemaVersion}`);
-  console.log(`  fields :`, r.meta.fields);
-  console.log(`  user   :`, r.meta.userMeta);
-  console.log(`  frames : ${r.frameCount}`);
-  r.close();
+  const src = new FileSource(p);
+  const r = await Reader.open(src);
+  const m = metaFromJsonBytes(r.metadataBytes) as EmbeddingsMeta;
+  const fr = m.reader(r);
+  console.log(`  type   : ${m.type} v${m.version}`);
+  console.log(`  dim    : ${m.embeddingDim}`);
+  console.log(`  user   :`, m.userMeta);
+  console.log(`  frames : ${fr.frameCount}`);
+  const vec = await fr.decode(0) as number[];
+  console.log(`  frame0 : [${vec[0].toFixed(4)}, ${vec[1].toFixed(4)}, ...] (len=${vec.length})`);
+  src.close();
 }
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fbc-demo-"));
 
-console.log("=== mask_video ===");
-demoMaskVideo(dir);
+console.log("=== pixel_video ===");
+await demoPixelVideo(dir);
 
 console.log("\n=== point_tracks ===");
-demoPointTracks(dir);
+await demoPointTracks(dir);
 
 console.log("\n=== embeddings ===");
-demoEmbeddings(dir);
+await demoEmbeddings(dir);
 
 console.log(`\nFiles written to ${dir}`);

@@ -8,8 +8,8 @@ Modules:
   dtype       PrimitiveDType (NumPy-style type codes)
   meta        Metadata protocol, built-in types, registry, encode/decode
   codec       Compressor protocol + implementations
-  writer      Writer (with typed ``append`` helper)
-  reader      Reader (with typed ``read`` helper)
+  writer      Generic frame/chunk writer
+  reader      Generic frame/chunk reader
 """
 
 from .codec import (
@@ -38,6 +38,9 @@ from .meta import (
     ChunkIndexEntry,
     DepthMapMeta,
     EmbeddingsMeta,
+    FrameMetadata,
+    FrameReader,
+    FrameWriter,
     GenericMeta,
     Metadata,
     OpticalFlowMeta,
@@ -56,8 +59,9 @@ from .reader import (
     read_footer,
     read_header,
     read_index,
-    read_metadata,
+    read_metadata_bytes,
 )
+from .source import DataSource, DefaultHttpFetcher, FileSource, HttpFetcher, HttpSource
 from .writer import Writer
 
 __all__ = [
@@ -72,6 +76,7 @@ __all__ = [
     "PrimitiveDType",
     # metadata protocol + registry
     "Metadata",
+    "FrameMetadata",
     "register_metadata",
     "registered_types",
     "metadata_from_dict",
@@ -89,6 +94,8 @@ __all__ = [
     # structural types
     "ChunkIndexEntry",
     "ParsedHeader",
+    "FrameReader",
+    "FrameWriter",
     # codec
     "ChunkCompressor",
     "NoopCompressor",
@@ -100,11 +107,17 @@ __all__ = [
     "compressor_for_id",
     "compressor_for_name",
     "available_compressors",
+    # data sources
+    "DataSource",
+    "FileSource",
+    "HttpFetcher",
+    "DefaultHttpFetcher",
+    "HttpSource",
     # writer / reader
     "Writer",
     "Reader",
     "read_header",
     "read_footer",
     "read_index",
-    "read_metadata",
+    "read_metadata_bytes",
 ]

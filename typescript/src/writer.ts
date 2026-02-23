@@ -5,96 +5,77 @@ import {
   HEADER_SIZE,
   FORMAT_VERSION,
   INDEX_ENTRY_SIZE,
-  concatBytes,
 } from "./constants.js";
 import type { ChunkCompressor } from "./codec.js";
-import { metaToJsonBytes } from "./meta.js";
-import type { Metadata, ChunkIndexEntry } from "./meta.js";
+import type { ChunkIndexEntry } from "./meta.js";
 
 /**
  * Stream-writes an FBC (Frame Binary Container) file.
  *
- * **Node.js only** — uses `node:fs` for file I/O. For browser-compatible
- * code, use {@link HttpReader} from `@tensorleap/fbc/browser`.
+ * The writer is chunk-oriented — it compresses and writes opaque byte
+ * blobs.  It knows nothing about frames or metadata semantics.
+ *
+ * Metadata is provided at {@link finalize} time so it can include
+ * summary data computed during writing (e.g. frame count).
+ *
+ * **Node.js only** — uses `node:fs` for file I/O.
  *
  * ```ts
- * const w = new Writer("out.fbc", meta, compressor);
- * w.append(structuredData);       // typed
- * w.appendFrame(rawUint8Array);   // raw bytes
- * w.finalize();
+ * const fw = meta.writer(new Writer("out.fbc", compressor));
+ * fw.writeMany(frames);
+ * fw.finalize();
  * ```
  */
+export interface FinalizeOptions {
+  /** Opaque metadata blob written to the file. */
+  metadata?: Uint8Array;
+}
+
 export class Writer {
   private fd: number;
-  readonly meta: Metadata;
   private compressor: ChunkCompressor;
-  private frameByteSize: number;
-
-  private buf: Uint8Array[] = [];
-  private bufBytes = 0;
-  private bufFrameCount = 0;
-  private nextFrameIndex = 0;
   private pos: number;
+  private finalized = false;
 
   private chunks: ChunkIndexEntry[] = [];
 
-  constructor(path: string, meta: Metadata, compressor: ChunkCompressor) {
-    if (meta.frameByteSize <= 0) throw new Error("frameByteSize must be > 0");
-    if (meta.chunkFrames <= 0) throw new Error("chunkFrames must be > 0");
-
+  constructor(path: string, compressor: ChunkCompressor) {
     this.fd = fs.openSync(path, "w+");
-    this.meta = meta;
     this.compressor = compressor;
-    this.frameByteSize = meta.frameByteSize;
     this.pos = 0;
 
     this.writeHeaderPlaceholder();
-  }
-
-  get currentFrameCount(): number {
-    return this.nextFrameIndex;
   }
 
   get currentChunkCount(): number {
     return this.chunks.length;
   }
 
-  /** Encode structured data via `meta.encodeFrame` and append. */
-  append(data: unknown): number {
-    return this.appendFrame(this.meta.encodeFrame(data));
+  appendChunk(data: Uint8Array): ChunkIndexEntry {
+    const compressed = this.compressor.compress(data);
+
+    const byteOffset = this.pos;
+    this.writeAt(this.pos, compressed);
+
+    const entry: ChunkIndexEntry = {
+      byteOffset,
+      compressedSize: compressed.length,
+      uncompressedSize: data.length,
+    };
+    this.chunks.push(entry);
+    return entry;
   }
 
-  appendFrame(frameBytes: Uint8Array): number {
-    if (frameBytes.length !== this.frameByteSize) {
-      throw new Error(
-        `frame wrong size: expected ${this.frameByteSize}, got ${frameBytes.length}`,
-      );
-    }
+  finalize(opts?: FinalizeOptions): ChunkIndexEntry[] {
+    if (this.finalized) return [...this.chunks];
+    this.finalized = true;
 
-    const idx = this.nextFrameIndex++;
-    this.buf.push(frameBytes);
-    this.bufBytes += frameBytes.length;
-    this.bufFrameCount++;
-
-    if (this.bufFrameCount >= this.meta.chunkFrames) {
-      this.flushChunkInternal();
-    }
-    return idx;
-  }
-
-  flushChunk(): ChunkIndexEntry | null {
-    if (this.bufFrameCount === 0) return null;
-    return this.flushChunkInternal();
-  }
-
-  finalize(): ChunkIndexEntry[] {
-    if (this.bufFrameCount > 0) this.flushChunkInternal();
+    const metadata = opts?.metadata ?? new Uint8Array([0x7b, 0x7d]); // "{}"
 
     // metadata section
-    const metaBytes = metaToJsonBytes(this.meta);
     const metadataOffset = this.pos;
-    this.writeAt(this.pos, metaBytes);
-    const metadataSize = metaBytes.length;
+    this.writeAt(this.pos, metadata);
+    const metadataSize = metadata.length;
 
     // index section
     const indexOffset = this.pos;
@@ -133,47 +114,16 @@ export class Writer {
     const hv = new DataView(header.buffer);
     header.set(HEADER_MAGIC, 0);
     hv.setUint32(4, FORMAT_VERSION, true);
-    hv.setUint32(8, this.compressor.compressorId(), true);
-    hv.setUint32(12, 0, true); // frame_count — patched
-    hv.setUint32(16, 0, true); // chunk_count — patched
-    hv.setUint32(20, this.meta.chunkFrames, true);
-    hv.setUint32(24, this.meta.frameByteSize, true);
+    // offsets 8..27 are all patched at finalize
     this.writeAt(0, header);
   }
 
   private patchHeader(): void {
-    const patch = new Uint8Array(12);
+    const patch = new Uint8Array(8);
     const pv = new DataView(patch.buffer);
-    pv.setUint32(0, this.compressor.compressorId(), true);
-    pv.setUint32(4, this.nextFrameIndex, true);
-    pv.setUint32(8, this.chunks.length, true);
-    fs.writeSync(this.fd, patch, 0, 12, 8);
-  }
-
-  private flushChunkInternal(): ChunkIndexEntry {
-    const startFrame = this.nextFrameIndex - this.bufFrameCount;
-    const frameCount = this.bufFrameCount;
-
-    const uncompressed = concatBytes(this.buf, this.bufBytes);
-    const compressed = this.compressor.compress(uncompressed);
-
-    const byteOffset = this.pos;
-    this.writeAt(this.pos, compressed);
-
-    const entry: ChunkIndexEntry = {
-      startFrame,
-      frameCount,
-      byteOffset,
-      compressedSize: compressed.length,
-      uncompressedSize: uncompressed.length,
-    };
-    this.chunks.push(entry);
-
-    this.buf = [];
-    this.bufBytes = 0;
-    this.bufFrameCount = 0;
-
-    return entry;
+    pv.setUint32(0, this.compressor.compressorId(), true);   // offset 8
+    pv.setUint32(4, this.chunks.length, true);                // offset 12
+    fs.writeSync(this.fd, patch, 0, 8, 8);
   }
 
   private buildIndexBytes(): Uint8Array {
@@ -181,12 +131,10 @@ export class Writer {
     const ov = new DataView(out.buffer);
     let off = 0;
     for (const e of this.chunks) {
-      ov.setUint32(off, e.startFrame, true);
-      ov.setUint32(off + 4, e.frameCount, true);
-      ov.setBigUint64(off + 8, BigInt(e.byteOffset), true);
-      ov.setUint32(off + 16, e.compressedSize, true);
-      ov.setUint32(off + 20, e.uncompressedSize, true);
-      ov.setBigUint64(off + 24, 0n, true); // reserved
+      ov.setBigUint64(off, BigInt(e.byteOffset), true);
+      ov.setUint32(off + 8, e.compressedSize, true);
+      ov.setUint32(off + 12, e.uncompressedSize, true);
+      ov.setBigUint64(off + 16, 0n, true); // reserved
       off += INDEX_ENTRY_SIZE;
     }
     return out;

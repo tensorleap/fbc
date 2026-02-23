@@ -112,14 +112,13 @@ class TestRegistry:
                 return {
                     "type": "test_custom", "version": 1,
                     "dtype": "u1",
-                    "frame_byte_size": self._size,
                     "chunk_frames": 1, "fps": 0.0,
                     "size": self._size,
                 }
 
             @classmethod
             def from_dict(cls, d):
-                return cls(size=d.get("size", d.get("frame_byte_size", 0)))
+                return cls(size=d.get("size", 0))
 
             def encode_frame(self, data):
                 return bytes(data)
@@ -129,7 +128,7 @@ class TestRegistry:
 
         assert "test_custom" in registered_types()
         d = {"type": "test_custom", "size": 10, "dtype": "u1",
-             "frame_byte_size": 10, "chunk_frames": 1, "fps": 0.0}
+             "chunk_frames": 1, "fps": 0.0}
         meta = metadata_from_dict(d)
         assert isinstance(meta, TestCustomMeta)
         assert meta.frame_byte_size == 10

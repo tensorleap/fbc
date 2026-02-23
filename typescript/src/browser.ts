@@ -1,8 +1,8 @@
 /**
  * Browser entry point for @tensorleap/fbc — everything except file-based
- * Writer and Reader (which require `node:fs`).
+ * Writer and FileSource (which require `node:fs`).
  *
- * Use `HttpReader` for reading remote FBC files via fetch.
+ * Use `Reader.open(new HttpSource(url))` for reading remote FBC files.
  */
 
 export {
@@ -26,6 +26,9 @@ export {
   metadataFromDict,
   registerMetadata,
   registeredTypes,
+  FrameMetadataBase,
+  FrameReader,
+  FrameWriter,
   PixelVideoMeta,
   DepthMapMeta,
   OpticalFlowMeta,
@@ -35,7 +38,7 @@ export {
   ScalarSignalsMeta,
   GenericMeta,
 } from "./meta.js";
-export type { Metadata, MetadataClass, ChunkIndexEntry, ParsedHeader } from "./meta.js";
+export type { Metadata, FrameMetadata, MetadataClass, ChunkIndexEntry, ChunkReader, ParsedHeader } from "./meta.js";
 
 export {
   NoopCompressor,
@@ -49,4 +52,8 @@ export type { ChunkCompressor } from "./codec.js";
 export { readHeaderFromBuffer, readFooterFromBuffer, parseIndexBuffer } from "./format.js";
 export type { FooterInfo } from "./format.js";
 
-export { HttpReader } from "./reader-http.js";
+export { BufferSource, DefaultHttpFetcher, HttpSource } from "./source.js";
+export type { DataSource, HttpFetcher } from "./source.js";
+
+export { Reader } from "./reader.js";
+export type { ReaderOptions } from "./reader.js";

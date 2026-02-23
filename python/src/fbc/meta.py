@@ -1,10 +1,13 @@
 """
 Metadata system for the FBC (Frame Binary Container) format.
 
-The ``Metadata`` protocol defines the interface every metadata type must
-implement.  Built-in types (PixelVideoMeta, PointTracksMeta, …) are
-registered automatically.  Users can register their own with
-``register_metadata``.
+``Metadata`` is the minimal base (type + version + serialisation).
+``FrameMetadata`` extends it with fixed-size frame geometry, codecs,
+and convenience helpers for reading/writing frames.
+
+Built-in types (PixelVideoMeta, PointTracksMeta, …) extend
+``FrameMetadata`` and are registered automatically.  Users can
+register their own with ``register_metadata``.
 """
 
 from __future__ import annotations
@@ -21,14 +24,10 @@ from .dtype import PrimitiveDType
 # ──────────────────────────────────────────────────────────────────────────
 
 class Metadata:
-    """
-    Abstract base that all metadata types must implement.
+    """Minimal base that all metadata types must implement.
 
-    Required properties: type, version, frame_byte_size, chunk_frames, fps.
-    Required methods:    to_dict, encode_frame, decode_frame.
-
-    Each concrete subclass must also provide a ``from_dict`` classmethod
-    so the registry can deserialise it from JSON.
+    Only requires ``type``, ``version``, and ``to_dict`` / ``from_dict``.
+    Frame-based metadata should subclass :class:`FrameMetadata` instead.
     """
 
     @property
@@ -38,6 +37,24 @@ class Metadata:
     @property
     def version(self) -> int:
         raise NotImplementedError
+
+    def to_dict(self) -> Dict[str, Any]:
+        raise NotImplementedError
+
+    @classmethod
+    def from_dict(cls, d: Dict[str, Any]) -> Metadata:
+        raise NotImplementedError
+
+
+class FrameMetadata(Metadata):
+    """Metadata for fixed-size, frame-based data packed into chunks.
+
+    Adds frame geometry (``frame_byte_size``, ``chunk_frames``, ``fps``),
+    codec hooks (``encode_frame`` / ``decode_frame``), and convenience
+    helpers for reading and writing frames.
+
+    All built-in FBC types extend this class.
+    """
 
     @property
     def frame_byte_size(self) -> int:
@@ -51,13 +68,6 @@ class Metadata:
     def fps(self) -> float:
         raise NotImplementedError
 
-    def to_dict(self) -> Dict[str, Any]:
-        raise NotImplementedError
-
-    @classmethod
-    def from_dict(cls, d: Dict[str, Any]) -> Metadata:
-        raise NotImplementedError
-
     def encode_frame(self, data: Any) -> bytes:
         """Convert structured frame data to raw bytes."""
         raise NotImplementedError
@@ -65,6 +75,196 @@ class Metadata:
     def decode_frame(self, raw: bytes) -> Any:
         """Convert raw bytes to structured frame data."""
         raise NotImplementedError
+
+    def locate_frame(self, frame_idx: int) -> Tuple[int, int]:
+        """Return ``(chunk_index, local_frame_offset)`` for a global frame index."""
+        return frame_idx // self.chunk_frames, frame_idx % self.chunk_frames
+
+    def extract_frame(self, chunk_data: bytes, local_frame: int) -> bytes:
+        """Slice a single frame's raw bytes from decompressed chunk data."""
+        start = local_frame * self.frame_byte_size
+        return chunk_data[start : start + self.frame_byte_size]
+
+    def read_frame(self, reader: Any, frame_idx: int) -> bytes:
+        """Convenience: read a single frame from a :class:`Reader`.
+
+        Combines :meth:`locate_frame`, ``reader.read_chunk``, and
+        :meth:`extract_frame` into one call.
+        """
+        ci, local = self.locate_frame(frame_idx)
+        return self.extract_frame(reader.read_chunk(ci), local)
+
+    def writer(self, w: Any) -> FrameWriter:
+        """Create a :class:`FrameWriter` that buffers frames into chunks.
+
+        Usage::
+
+            with meta.writer(w) as fw:
+                fw.write(frame1)
+                fw.write(frame2)
+                fw.write_many(more_frames)
+            # auto-finalize on exit
+        """
+        return FrameWriter(w, self)
+
+    def reader(self, r: Any) -> FrameReader:
+        """Create a :class:`FrameReader` for frame-level access.
+
+        Usage::
+
+            fr = meta.reader(reader)
+            for i in range(fr.frame_count):
+                pixels = fr.decode(i)
+                display(pixels)
+        """
+        return FrameReader(r, self)
+
+
+# ──────────────────────────────────────────────────────────────────────────
+# FrameWriter — stateful frame-to-chunk buffering
+# ──────────────────────────────────────────────────────────────────────────
+
+class FrameWriter:
+    """Buffers individual frames into chunks and writes them to a :class:`Writer`.
+
+    Supports incremental writes — call :meth:`write` or :meth:`write_many`
+    as many times as needed, then :meth:`finalize` (or use as a context
+    manager) to flush the remaining partial chunk and close the writer.
+    """
+
+    def __init__(self, writer: Any, meta: FrameMetadata) -> None:
+        self._writer = writer
+        self._meta = meta
+        self._buf = bytearray()
+        self._frames_in_buf = 0
+        self._total_frames = 0
+        self._finalized = False
+
+    @property
+    def frame_count(self) -> int:
+        return self._total_frames
+
+    def write(self, frame: bytes) -> None:
+        """Append a single encoded frame."""
+        self._buf.extend(frame)
+        self._frames_in_buf += 1
+        self._total_frames += 1
+        if self._frames_in_buf == self._meta.chunk_frames:
+            self._flush()
+
+    def write_many(self, frames: Any) -> None:
+        """Append multiple encoded frames."""
+        for frame in frames:
+            self.write(frame)
+
+    def finalize(self) -> int:
+        """Flush any remaining frames, serialise metadata, and finalise the writer.
+
+        Returns the total number of frames written.  Safe to call more
+        than once — subsequent calls are no-ops.
+        """
+        if self._finalized:
+            return self._total_frames
+        self._finalized = True
+        if self._buf:
+            self._flush()
+        self._writer.finalize(metadata=metadata_to_json_bytes(self._meta))
+        return self._total_frames
+
+    # context-manager support
+    def __enter__(self) -> FrameWriter:
+        return self
+
+    def __exit__(self, *_: Any) -> None:
+        self.finalize()
+
+    def _flush(self) -> None:
+        self._writer.append_chunk(bytes(self._buf))
+        self._buf.clear()
+        self._frames_in_buf = 0
+
+
+# ──────────────────────────────────────────────────────────────────────────
+# FrameReader — frame-level access for video playback
+# ──────────────────────────────────────────────────────────────────────────
+
+class FrameReader:
+    """Frame-level random-access and sequential reader.
+
+    Wraps a chunk-level :class:`Reader` and a :class:`Metadata` to provide
+    a video-friendly API: random access by frame index, iteration, and
+    decoded output.
+
+    Frame count is derived from the chunk index — no header field needed.
+    """
+
+    def __init__(self, reader: Any, meta: FrameMetadata) -> None:
+        self._reader = reader
+        self._meta = meta
+
+        idx = reader.index
+        if not idx:
+            self._frame_count = 0
+        else:
+            last_frames = idx[-1].uncompressed_size // meta.frame_byte_size
+            self._frame_count = (len(idx) - 1) * meta.chunk_frames + last_frames
+
+    @property
+    def frame_count(self) -> int:
+        return self._frame_count
+
+    @property
+    def fps(self) -> float:
+        return self._meta.fps
+
+    @property
+    def meta(self) -> FrameMetadata:
+        return self._meta
+
+    def read(self, idx: int) -> bytes:
+        """Read raw frame bytes at the given index."""
+        idx = self._normalise(idx)
+        return self._meta.read_frame(self._reader, idx)
+
+    def decode(self, idx: int) -> Any:
+        """Read and decode a frame (e.g. to a pixel grid) at the given index."""
+        return self._meta.decode_frame(self.read(idx))
+
+    # -- sequence protocol ----------------------------------------------------
+
+    def __len__(self) -> int:
+        return self._frame_count
+
+    def __getitem__(self, idx: int) -> bytes:
+        return self.read(idx)
+
+    def __iter__(self):
+        """Yield raw frame bytes from first to last."""
+        for i in range(self._frame_count):
+            yield self.read(i)
+
+    # -- range helpers --------------------------------------------------------
+
+    def range(self, start: int = 0, stop: Optional[int] = None) -> Any:
+        """Yield raw frame bytes for a sub-range of frames."""
+        if stop is None:
+            stop = self._frame_count
+        for i in range(start, stop):
+            yield self.read(i)
+
+    def decode_range(self, start: int = 0, stop: Optional[int] = None) -> Any:
+        """Yield decoded frames for a sub-range."""
+        for raw in self.range(start, stop):
+            yield self._meta.decode_frame(raw)
+
+    # -- internals ------------------------------------------------------------
+
+    def _normalise(self, idx: int) -> int:
+        if idx < 0:
+            idx += self._frame_count
+        if idx < 0 or idx >= self._frame_count:
+            raise IndexError(f"frame index {idx} out of range [0, {self._frame_count})")
+        return idx
 
 
 # ──────────────────────────────────────────────────────────────────────────
@@ -131,8 +331,6 @@ def _unpack_flat(dt: PrimitiveDType, raw: bytes) -> List[Any]:
 
 @dataclass(frozen=True)
 class ChunkIndexEntry:
-    start_frame: int
-    frame_count: int
     byte_offset: int
     compressed_size: int
     uncompressed_size: int
@@ -142,10 +340,7 @@ class ChunkIndexEntry:
 class ParsedHeader:
     version: int
     compressor_id: int
-    frame_count: int
     chunk_count: int
-    chunk_frames: int
-    frame_byte_size: int
 
 
 # ──────────────────────────────────────────────────────────────────────────
@@ -154,10 +349,11 @@ class ParsedHeader:
 
 @register_metadata("pixel_video")
 @dataclass
-class PixelVideoMeta(Metadata):
-    """Video where each pixel is a primitive scalar (masks, labels, …)."""
+class PixelVideoMeta(FrameMetadata):
+    """Video frames with ``channels`` values per pixel (e.g. 1=mask, 3=RGB)."""
     width: int = 0
     height: int = 0
+    channels: int = 1
     _fps: float = 0.0
     dtype: PrimitiveDType = field(default_factory=lambda: PrimitiveDType("u1"))
     _chunk_frames: int = 1
@@ -173,7 +369,7 @@ class PixelVideoMeta(Metadata):
 
     @property
     def frame_byte_size(self) -> int:
-        return self.width * self.height * self.dtype.itemsize
+        return self.width * self.height * self.channels * self.dtype.itemsize
 
     @property
     def chunk_frames(self) -> int:
@@ -187,9 +383,9 @@ class PixelVideoMeta(Metadata):
         d: Dict[str, Any] = {
             "type": self.type, "version": self.version,
             "dtype": self.dtype.code,
-            "frame_byte_size": self.frame_byte_size,
             "chunk_frames": self.chunk_frames, "fps": self.fps,
             "width": self.width, "height": self.height,
+            "channels": self.channels,
         }
         if self.user_meta:
             d["user_meta"] = self.user_meta
@@ -199,6 +395,7 @@ class PixelVideoMeta(Metadata):
     def from_dict(cls, d: Dict[str, Any]) -> PixelVideoMeta:
         return cls(
             width=d["width"], height=d["height"],
+            channels=d.get("channels", 1),
             _fps=d.get("fps", 0.0),
             dtype=PrimitiveDType(d["dtype"]),
             _chunk_frames=d["chunk_frames"],
@@ -206,27 +403,43 @@ class PixelVideoMeta(Metadata):
         )
 
     def encode_frame(self, pixels: Any) -> bytes:
-        """Accepts flat list or 2-D list[list] of pixel values."""
+        """Accepts flat, 2-D (h×w), or 3-D (h×w×c) pixel data."""
         if isinstance(pixels, (bytes, bytearray)):
             return bytes(pixels)
+        flat: List[Any] = []
         if isinstance(pixels, list) and pixels and isinstance(pixels[0], list):
-            flat = [v for row in pixels for v in row]
+            for row in pixels:
+                if row and isinstance(row[0], list):
+                    for pixel in row:
+                        flat.extend(pixel)
+                else:
+                    flat.extend(row)
         else:
             flat = list(pixels)
         return _pack_flat(self.dtype, flat)
 
-    def decode_frame(self, raw: bytes) -> List[List[Any]]:
-        """Returns height × width 2-D list."""
+    def decode_frame(self, raw: bytes) -> Any:
+        """Returns h×w (channels=1) or h×w×c (channels>1)."""
         flat = _unpack_flat(self.dtype, raw)
-        return [flat[i * self.width:(i + 1) * self.width] for i in range(self.height)]
+        if self.channels == 1:
+            return [flat[i * self.width:(i + 1) * self.width]
+                    for i in range(self.height)]
+        stride = self.width * self.channels
+        return [
+            [flat[y * stride + x * self.channels:
+                  y * stride + x * self.channels + self.channels]
+             for x in range(self.width)]
+            for y in range(self.height)
+        ]
 
 
 @register_metadata("depth_map")
 @dataclass
-class DepthMapMeta(Metadata):
-    """Per-pixel depth / disparity map."""
+class DepthMapMeta(FrameMetadata):
+    """Per-pixel depth / disparity map (supports multi-channel, e.g. depth+confidence)."""
     width: int = 0
     height: int = 0
+    channels: int = 1
     _fps: float = 0.0
     dtype: PrimitiveDType = field(default_factory=lambda: PrimitiveDType("f4"))
     _chunk_frames: int = 1
@@ -242,7 +455,7 @@ class DepthMapMeta(Metadata):
 
     @property
     def frame_byte_size(self) -> int:
-        return self.width * self.height * self.dtype.itemsize
+        return self.width * self.height * self.channels * self.dtype.itemsize
 
     @property
     def chunk_frames(self) -> int:
@@ -256,9 +469,9 @@ class DepthMapMeta(Metadata):
         d: Dict[str, Any] = {
             "type": self.type, "version": self.version,
             "dtype": self.dtype.code,
-            "frame_byte_size": self.frame_byte_size,
             "chunk_frames": self.chunk_frames, "fps": self.fps,
             "width": self.width, "height": self.height,
+            "channels": self.channels,
         }
         if self.user_meta:
             d["user_meta"] = self.user_meta
@@ -268,6 +481,7 @@ class DepthMapMeta(Metadata):
     def from_dict(cls, d: Dict[str, Any]) -> DepthMapMeta:
         return cls(
             width=d["width"], height=d["height"],
+            channels=d.get("channels", 1),
             _fps=d.get("fps", 0.0),
             dtype=PrimitiveDType(d["dtype"]),
             _chunk_frames=d["chunk_frames"],
@@ -277,20 +491,35 @@ class DepthMapMeta(Metadata):
     def encode_frame(self, pixels: Any) -> bytes:
         if isinstance(pixels, (bytes, bytearray)):
             return bytes(pixels)
+        flat: List[Any] = []
         if isinstance(pixels, list) and pixels and isinstance(pixels[0], list):
-            flat = [v for row in pixels for v in row]
+            for row in pixels:
+                if row and isinstance(row[0], list):
+                    for pixel in row:
+                        flat.extend(pixel)
+                else:
+                    flat.extend(row)
         else:
             flat = list(pixels)
         return _pack_flat(self.dtype, flat)
 
-    def decode_frame(self, raw: bytes) -> List[List[Any]]:
+    def decode_frame(self, raw: bytes) -> Any:
         flat = _unpack_flat(self.dtype, raw)
-        return [flat[i * self.width:(i + 1) * self.width] for i in range(self.height)]
+        if self.channels == 1:
+            return [flat[i * self.width:(i + 1) * self.width]
+                    for i in range(self.height)]
+        stride = self.width * self.channels
+        return [
+            [flat[y * stride + x * self.channels:
+                  y * stride + x * self.channels + self.channels]
+             for x in range(self.width)]
+            for y in range(self.height)
+        ]
 
 
 @register_metadata("optical_flow")
 @dataclass
-class OpticalFlowMeta(Metadata):
+class OpticalFlowMeta(FrameMetadata):
     """Dense optical flow (2 components per pixel: u, v)."""
     width: int = 0
     height: int = 0
@@ -323,7 +552,6 @@ class OpticalFlowMeta(Metadata):
         d: Dict[str, Any] = {
             "type": self.type, "version": self.version,
             "dtype": self.dtype.code,
-            "frame_byte_size": self.frame_byte_size,
             "chunk_frames": self.chunk_frames, "fps": self.fps,
             "width": self.width, "height": self.height, "components": 2,
         }
@@ -369,7 +597,7 @@ class OpticalFlowMeta(Metadata):
 
 @register_metadata("point_tracks")
 @dataclass
-class PointTracksMeta(Metadata):
+class PointTracksMeta(FrameMetadata):
     """Per-frame point locations (2-D or 3-D tracking)."""
     num_points: int = 0
     point_dim: int = 2
@@ -402,7 +630,6 @@ class PointTracksMeta(Metadata):
         d: Dict[str, Any] = {
             "type": self.type, "version": self.version,
             "dtype": self.dtype.code,
-            "frame_byte_size": self.frame_byte_size,
             "chunk_frames": self.chunk_frames, "fps": self.fps,
             "num_points": self.num_points, "point_dim": self.point_dim,
         }
@@ -442,7 +669,7 @@ class PointTracksMeta(Metadata):
 
 @register_metadata("embeddings")
 @dataclass
-class EmbeddingsMeta(Metadata):
+class EmbeddingsMeta(FrameMetadata):
     """Per-frame embedding vectors."""
     embedding_dim: int = 0
     _fps: float = 0.0
@@ -474,7 +701,6 @@ class EmbeddingsMeta(Metadata):
         d: Dict[str, Any] = {
             "type": self.type, "version": self.version,
             "dtype": self.dtype.code,
-            "frame_byte_size": self.frame_byte_size,
             "chunk_frames": self.chunk_frames, "fps": self.fps,
             "embedding_dim": self.embedding_dim,
         }
@@ -503,7 +729,7 @@ class EmbeddingsMeta(Metadata):
 
 @register_metadata("bounding_boxes")
 @dataclass
-class BoundingBoxesMeta(Metadata):
+class BoundingBoxesMeta(FrameMetadata):
     """Fixed-capacity bounding-box arrays per frame."""
     max_objects: int = 0
     box_dim: int = 4
@@ -536,7 +762,6 @@ class BoundingBoxesMeta(Metadata):
         d: Dict[str, Any] = {
             "type": self.type, "version": self.version,
             "dtype": self.dtype.code,
-            "frame_byte_size": self.frame_byte_size,
             "chunk_frames": self.chunk_frames, "fps": self.fps,
             "max_objects": self.max_objects, "box_dim": self.box_dim,
         }
@@ -575,7 +800,7 @@ class BoundingBoxesMeta(Metadata):
 
 @register_metadata("scalar_signals")
 @dataclass
-class ScalarSignalsMeta(Metadata):
+class ScalarSignalsMeta(FrameMetadata):
     """Time-series of scalar values."""
     num_channels: int = 0
     _fps: float = 0.0
@@ -607,7 +832,6 @@ class ScalarSignalsMeta(Metadata):
         d: Dict[str, Any] = {
             "type": self.type, "version": self.version,
             "dtype": self.dtype.code,
-            "frame_byte_size": self.frame_byte_size,
             "chunk_frames": self.chunk_frames, "fps": self.fps,
             "num_channels": self.num_channels,
         }
@@ -639,7 +863,7 @@ class ScalarSignalsMeta(Metadata):
 # ──────────────────────────────────────────────────────────────────────────
 
 @dataclass
-class GenericMeta(Metadata):
+class GenericMeta(FrameMetadata):
     """Fallback for unknown or user-registered types without a class."""
     _type: str = ""
     _version: int = 1
@@ -674,7 +898,6 @@ class GenericMeta(Metadata):
         d: Dict[str, Any] = {
             "type": self.type, "version": self.version,
             "dtype": self.dtype.code,
-            "frame_byte_size": self.frame_byte_size,
             "chunk_frames": self.chunk_frames, "fps": self.fps,
             **self.extra,
         }

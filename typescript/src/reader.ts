@@ -1,118 +1,114 @@
 /**
- * File-based FBC reader — **Node.js only** (uses `node:fs`).
+ * Chunk-level random-access reader for FBC files.
  *
- * For browser-compatible reading over HTTP, see {@link HttpReader} in
- * `reader-http.ts`.
+ * Works with any {@link DataSource} — local file, HTTP, in-memory buffer,
+ * etc.  The reader handles the binary container only; it reads and
+ * decompresses chunks.  Frame extraction is the metadata layer's
+ * responsibility.
+ *
+ * ```ts
+ * const r = await Reader.open(new FileSource("data.fbc"));
+ * const meta = metaFromJsonBytes(r.metadataBytes);
+ * const raw  = meta.readFrame(r, 42);
+ * ```
  */
 
-import * as fs from "node:fs";
 import {
   HEADER_SIZE,
   FOOTER_SIZE,
+  INDEX_ENTRY_SIZE,
 } from "./constants.js";
 import { compressorForId, type ChunkCompressor } from "./codec.js";
-import { metaFromJsonBytes } from "./meta.js";
-import type { Metadata, ChunkIndexEntry, ParsedHeader } from "./meta.js";
+import type { ChunkIndexEntry, ParsedHeader } from "./meta.js";
 import { readHeaderFromBuffer, readFooterFromBuffer, parseIndexBuffer } from "./format.js";
+import type { DataSource } from "./source.js";
+
+export interface ReaderOptions {
+  /** When > 0, decompressed chunks are kept in an LRU cache of this size. */
+  maxCachedChunks?: number;
+}
 
 export class Reader {
   readonly header: ParsedHeader;
-  readonly meta: Metadata;
+  readonly metadataBytes: Uint8Array;
   readonly index: ChunkIndexEntry[];
   readonly compressor: ChunkCompressor;
 
-  private fd: number;
-  private ownsFd: boolean;
+  private source: DataSource;
+  private maxCachedChunks: number;
+  private chunkCache: Map<number, Uint8Array>;
 
-  constructor(pathOrFd: string | number) {
-    if (typeof pathOrFd === "string") {
-      this.fd = fs.openSync(pathOrFd, "r");
-      this.ownsFd = true;
-    } else {
-      this.fd = pathOrFd;
-      this.ownsFd = false;
-    }
+  private constructor(
+    source: DataSource,
+    header: ParsedHeader,
+    metadataBytes: Uint8Array,
+    index: ChunkIndexEntry[],
+    compressor: ChunkCompressor,
+    maxCachedChunks: number,
+  ) {
+    this.source = source;
+    this.header = header;
+    this.metadataBytes = metadataBytes;
+    this.index = index;
+    this.compressor = compressor;
+    this.maxCachedChunks = maxCachedChunks;
+    this.chunkCache = new Map();
+  }
 
-    // Read header
-    const headerBuf = new Uint8Array(HEADER_SIZE);
-    fs.readSync(this.fd, headerBuf, 0, HEADER_SIZE, 0);
-    this.header = readHeaderFromBuffer(headerBuf);
+  static async open(source: DataSource, opts?: ReaderOptions): Promise<Reader> {
+    const sz = await source.fileSize();
 
-    // Read footer
-    const stat = fs.fstatSync(this.fd);
-    const footerBuf = new Uint8Array(FOOTER_SIZE);
-    fs.readSync(this.fd, footerBuf, 0, FOOTER_SIZE, stat.size - FOOTER_SIZE);
+    const headerBuf = await source.readAt(0, HEADER_SIZE);
+    const header = readHeaderFromBuffer(headerBuf);
+
+    const footerBuf = await source.readAt(sz - FOOTER_SIZE, FOOTER_SIZE);
     const footer = readFooterFromBuffer(footerBuf);
 
-    // Read metadata
-    const metaBuf = new Uint8Array(footer.metadataSize);
-    fs.readSync(this.fd, metaBuf, 0, footer.metadataSize, footer.metadataOffset);
-    this.meta = metaFromJsonBytes(metaBuf);
+    const metadataBytes = await source.readAt(footer.metadataOffset, footer.metadataSize);
 
-    // Read index
-    const idxBuf = new Uint8Array(footer.indexSize);
-    fs.readSync(this.fd, idxBuf, 0, footer.indexSize, footer.indexOffset);
-    this.index = parseIndexBuffer(idxBuf, this.header.chunkCount);
+    const idxBuf = await source.readAt(footer.indexOffset, footer.indexSize);
+    const index = parseIndexBuffer(idxBuf, header.chunkCount);
 
-    this.compressor = compressorForId(this.header.compressorId);
+    const compressor = compressorForId(header.compressorId);
+    return new Reader(source, header, metadataBytes, index, compressor, opts?.maxCachedChunks ?? 0);
   }
 
-  get frameCount(): number {
-    return this.header.frameCount;
+  get chunkCount(): number {
+    return this.header.chunkCount;
   }
 
-  get frameByteSize(): number {
-    return this.header.frameByteSize;
-  }
-
-  readChunkRaw(chunkIdx: number): Uint8Array {
+  async readChunk(chunkIdx: number): Promise<Uint8Array> {
     if (chunkIdx < 0 || chunkIdx >= this.index.length) {
       throw new RangeError(`chunkIdx ${chunkIdx} out of range [0, ${this.index.length})`);
     }
-    const entry = this.index[chunkIdx];
-    const compressed = new Uint8Array(entry.compressedSize);
-    fs.readSync(this.fd, compressed, 0, entry.compressedSize, entry.byteOffset);
-    return this.compressor.decompress(compressed);
-  }
 
-  readFrame(frameIdx: number): Uint8Array {
-    if (frameIdx < 0 || frameIdx >= this.header.frameCount) {
-      throw new RangeError(
-        `frameIdx ${frameIdx} out of range [0, ${this.header.frameCount})`,
-      );
-    }
-    const [chunkIdx, localFrame] = this.locateFrame(frameIdx);
-    const raw = this.readChunkRaw(chunkIdx);
-    const start = localFrame * this.header.frameByteSize;
-    return raw.subarray(start, start + this.header.frameByteSize);
-  }
-
-  /** Read a single frame and decode via `meta.decodeFrame`. */
-  read(frameIdx: number): unknown {
-    return this.meta.decodeFrame(this.readFrame(frameIdx));
-  }
-
-  readFrames(start: number, count: number): Uint8Array[] {
-    const frames: Uint8Array[] = [];
-    for (let i = start; i < start + count; i++) {
-      frames.push(this.readFrame(i));
-    }
-    return frames;
-  }
-
-  close(): void {
-    if (this.ownsFd) {
-      fs.closeSync(this.fd);
-    }
-  }
-
-  private locateFrame(frameIdx: number): [number, number] {
-    for (let ci = 0; ci < this.index.length; ci++) {
-      const entry = this.index[ci];
-      if (frameIdx >= entry.startFrame && frameIdx < entry.startFrame + entry.frameCount) {
-        return [ci, frameIdx - entry.startFrame];
+    if (this.maxCachedChunks > 0) {
+      const cached = this.chunkCache.get(chunkIdx);
+      if (cached !== undefined) {
+        // Move to end (most-recently used) by re-inserting
+        this.chunkCache.delete(chunkIdx);
+        this.chunkCache.set(chunkIdx, cached);
+        return cached;
       }
     }
-    throw new RangeError(`Frame ${frameIdx} not found in index`);
+
+    const entry = this.index[chunkIdx];
+    const compressed = await this.source.readAt(entry.byteOffset, entry.compressedSize);
+    const data = this.compressor.decompress(compressed);
+
+    if (this.maxCachedChunks > 0) {
+      this.chunkCache.set(chunkIdx, data);
+      if (this.chunkCache.size > this.maxCachedChunks) {
+        // Evict the oldest entry (first key in insertion order)
+        const oldest = this.chunkCache.keys().next().value!;
+        this.chunkCache.delete(oldest);
+      }
+    }
+
+    return data;
+  }
+
+  clearCache(): void {
+    this.chunkCache.clear();
   }
 }
