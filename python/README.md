@@ -19,31 +19,39 @@ pip install fbc[all]      # all optional codecs
 ## Quick start
 
 ```python
-from fbc import Writer, Reader, ZlibCompressor, PrimitiveDType, PixelVideoMeta
+from fbc import (
+    Writer, Reader, ZlibCompressor, PrimitiveDType,
+    PixelVideoMeta, metadata_from_json_bytes,
+)
 
 meta = PixelVideoMeta(
     width=320, height=180, _fps=30.0,
     dtype=PrimitiveDType("u1"), _chunk_frames=60,
 )
 
-# Write (raw bytes)
+# Write — FrameWriter handles chunk assembly and finalize
 with open("masks.fbc", "wb+") as f:
-    with Writer(f, meta, ZlibCompressor()) as w:
+    with meta.writer(Writer(f, ZlibCompressor())) as fw:
         for frame_bytes in your_frames:
-            w.append_frame(frame_bytes)
+            fw.write(frame_bytes)
+        # or encode structured data:
+        fw.write(meta.encode_frame(pixel_grid))
 
-# Write (typed — encode_frame called automatically)
-with open("masks.fbc", "wb+") as f:
-    with Writer(f, meta, ZlibCompressor()) as w:
-        w.append(pixel_grid)  # list[list[int]]
-
-# Read
+# Read — FrameReader provides frame-level random access
 with open("masks.fbc", "rb") as f:
     reader = Reader(f)
-    print(reader.meta.type)    # "pixel_video"
-    print(reader.meta.width)   # 320
-    raw   = reader.read_frame(42)   # bytes
-    grid  = reader.read(42)         # list[list[int]]
+    m = metadata_from_json_bytes(reader.metadata_bytes)
+    fr = m.reader(reader)
+
+    print(fr.frame_count)             # total frames
+    print(fr.fps)                     # playback rate
+    raw  = fr.read(42)                # raw bytes
+    grid = fr.decode(42)              # decoded (list[list[int]])
+
+    for raw_frame in fr:              # iterate all frames
+        ...
+    for decoded in fr.decode_range(): # iterate all decoded
+        ...
 ```
 
 ## Built-in metadata types
@@ -58,6 +66,19 @@ with open("masks.fbc", "rb") as f:
 | `BoundingBoxesMeta` | max_objects, box_dim | Fixed-capacity bbox arrays |
 | `ScalarSignalsMeta` | num_channels | Time-series scalars |
 
-Implement the `Metadata` base class and call `register_metadata` to add your own types.
+Implement the `FrameMetadata` base class and call `register_metadata` to add your own types.
+
+## HTTP reading
+
+```python
+from fbc import Reader, HttpSource, metadata_from_json_bytes
+
+reader = Reader(HttpSource("https://cdn.example.com/masks.fbc"))
+m = metadata_from_json_bytes(reader.metadata_bytes)
+fr = m.reader(reader)
+raw = fr.read(42)
+```
+
+Supply a custom `HttpFetcher` to use your own HTTP client instead of the default `urllib` one.
 
 See [`examples/`](../examples/) for a demo script and an HTTP Range server.

@@ -25,8 +25,7 @@ Reference implementations are provided in Python and TypeScript. The on-disk for
 
 ```
 ┌──────────────────────────┐
-│  Header       (64 bytes) │  magic "FBCF", format version, compressor ID,
-│                          │  frame count, chunk count, chunk_frames, frame_byte_size
+│  Header       (64 bytes) │  magic "FBCF", format version, compressor ID, chunk count
 ├──────────────────────────┤
 │  Chunk 0      (variable) │  compressed frame data
 │  Chunk 1      (variable) │
@@ -35,13 +34,33 @@ Reference implementations are provided in Python and TypeScript. The on-disk for
 ├──────────────────────────┤
 │  Metadata     (variable) │  UTF-8 JSON blob: type, version, dtype, dimensions, user_meta
 ├──────────────────────────┤
-│  Index table  (variable) │  32 bytes per chunk: start_frame, frame_count, byte_offset, sizes
+│  Index table  (variable) │  24 bytes per chunk: byte_offset, compressed_size, uncompressed_size
 ├──────────────────────────┤
 │  Footer       (32 bytes) │  magic "FBCI", metadata offset/size, index offset/size
 └──────────────────────────┘
 ```
 
 **Magic bytes** — the first 4 bytes of the file are always `FBCF` (ASCII). The last 32 bytes start with `FBCI`. These make FBC files trivially identifiable by any hex viewer or `file`-type utility.
+
+The header stores only container-level information (compressor ID, chunk count). All frame-level details (frame byte size, chunk frames, fps, dimensions) live in the metadata JSON, keeping the binary container decoupled from schema semantics.
+
+## Architecture
+
+```
+Metadata (base)              — type, version, serialisation
+  └─ FrameMetadata           — frame_byte_size, chunk_frames, fps, encode/decode
+       └─ PixelVideoMeta     — width, height, channels
+       └─ EmbeddingsMeta     — embedding_dim
+       └─ ...
+
+Writer                       — chunk-level: compresses and writes opaque byte blobs
+Reader                       — chunk-level: reads and decompresses chunks
+
+FrameWriter                  — wraps Writer + FrameMetadata, buffers frames into chunks
+FrameReader                  — wraps Reader + FrameMetadata, frame-level random access
+```
+
+The **Writer** and **Reader** only know about chunks — opaque compressed byte blobs. They never touch frames or metadata semantics. The **FrameWriter** and **FrameReader** bridge the metadata layer and the container layer, handling frame-to-chunk assembly and frame extraction.
 
 ## Built-in metadata types
 
@@ -61,13 +80,13 @@ Unknown or user-defined types fall back to `GenericMeta`, which stores any extra
 
 ### Registering a custom metadata type
 
-Implement the `Metadata` interface (Python base class / TypeScript interface) and register it:
+Implement the `FrameMetadata` base class and register it:
 
 ```python
-from fbc import Metadata, register_metadata, PrimitiveDType
+from fbc import FrameMetadata, register_metadata, PrimitiveDType
 
 @register_metadata("heatmap")
-class HeatmapMeta(Metadata):
+class HeatmapMeta(FrameMetadata):
     """Example: per-frame heatmap with a single channel."""
     def __init__(self, width, height, fps, dtype, chunk_frames):
         self._w, self._h = width, height
@@ -110,10 +129,6 @@ Once registered, `metadata_from_dict` (and therefore `Reader`) will automaticall
 
 ## Quick start
 
-The reader and writer are **generic** — they handle fixed-size byte frames
-grouped into compressed chunks and know nothing about metadata semantics.
-Metadata is a separate layer that knows how to encode/decode the bytes.
-
 ### Python
 
 ```bash
@@ -123,30 +138,36 @@ pip install fbc
 ```python
 from fbc import (
     Writer, Reader, ZlibCompressor, PrimitiveDType,
-    PixelVideoMeta, metadata_to_json_bytes, metadata_from_json_bytes,
+    PixelVideoMeta, metadata_from_json_bytes,
 )
 
 meta = PixelVideoMeta(
     width=1920, height=1080, _fps=30.0,
     dtype=PrimitiveDType("u1"), _chunk_frames=60,
 )
-meta_bytes = metadata_to_json_bytes(meta)
 
-# Write
+# Write — FrameWriter buffers frames into chunks and handles finalize
 with open("masks.fbc", "wb+") as f:
-    with Writer(f, meta.frame_byte_size, meta.chunk_frames,
-                ZlibCompressor(), metadata=meta_bytes) as w:
+    with meta.writer(Writer(f, ZlibCompressor())) as fw:
         for frame_bytes in raw_frames:
-            w.append_frame(frame_bytes)
-        # or encode structured data via metadata:
-        w.append_frame(meta.encode_frame(pixel_grid))
+            fw.write(frame_bytes)
+        # or encode structured data:
+        fw.write(meta.encode_frame(pixel_grid))
 
-# Read
+# Read — FrameReader provides frame-level random access
 with open("masks.fbc", "rb") as f:
-    r = Reader(f)
-    meta = metadata_from_json_bytes(r.metadata_bytes)
-    raw  = r.read_frame(42)              # bytes
-    grid = meta.decode_frame(raw)        # list[list[int]]
+    reader = Reader(f)
+    m = metadata_from_json_bytes(reader.metadata_bytes)
+    fr = m.reader(reader)
+
+    print(fr.frame_count)             # total frames
+    raw  = fr.read(42)                # raw bytes
+    grid = fr.decode(42)              # decoded (e.g. list[list[int]])
+
+    for raw_frame in fr:              # iterate all frames
+        ...
+    for decoded in fr.decode_range(): # iterate all decoded
+        ...
 ```
 
 ### TypeScript / JavaScript
@@ -157,41 +178,45 @@ npm install @tensorleap/fbc
 
 ```typescript
 import {
-  Writer, Reader, ZlibCompressor,
-  PixelVideoMeta, metaToJsonBytes, metaFromJsonBytes, dtype,
+  Writer, Reader, FileSource, ZlibCompressor,
+  PixelVideoMeta, metaFromJsonBytes, dtype,
 } from "@tensorleap/fbc";
 
-const meta = new PixelVideoMeta(1920, 1080, 30, dtype("u1"), 60);
-const metaBytes = metaToJsonBytes(meta);
+const meta = new PixelVideoMeta(1920, 1080, 1, 30, dtype("u1"), 60);
 
-// Write (Node.js)
-const w = new Writer("masks.fbc", meta.frameByteSize, meta.chunkFrames,
-                     new ZlibCompressor(), metaBytes);
-for (const frame of frames) w.appendFrame(frame);
-// or encode via metadata:  w.appendFrame(meta.encodeFrame(pixelGrid));
-w.finalize();
+// Write
+const fw = meta.writer(new Writer("masks.fbc", new ZlibCompressor()));
+for (const frame of frames) fw.write(frame);
+fw.finalize();
 
-// Read (local, Node.js)
-const r = new Reader("masks.fbc");
-const restored = metaFromJsonBytes(r.metadataBytes) as PixelVideoMeta;
-const raw  = r.readFrame(42);                    // Uint8Array
-const grid = restored.decodeFrame(raw);           // number[][]
-r.close();
+// Read (local file, Node.js)
+const src = new FileSource("masks.fbc");
+const r = await Reader.open(src);
+const m = metaFromJsonBytes(r.metadataBytes) as PixelVideoMeta;
+const fr = m.reader(r);
+
+console.log(fr.frameCount);                  // total frames
+const raw  = await fr.read(42);              // Uint8Array
+const grid = await fr.decode(42);            // number[][]
+
+for await (const rawFrame of fr) { ... }     // async iterate
+src.close();
 
 // Read (remote — works in both Node.js and browsers)
-import { HttpReader, metaFromJsonBytes } from "@tensorleap/fbc";
-const remote = await HttpReader.open("https://cdn.example.com/masks.fbc");
-const remoteMeta = metaFromJsonBytes(remote.metadataBytes);
-const remoteFrame = await remote.readFrame(42);
+import { Reader, HttpSource, metaFromJsonBytes } from "@tensorleap/fbc";
+const remote = await Reader.open(new HttpSource("https://cdn.example.com/masks.fbc"));
+const remoteMeta = metaFromJsonBytes(remote.metadataBytes) as PixelVideoMeta;
+const remoteFr = remoteMeta.reader(remote);
+const remoteFrame = await remoteFr.read(42);
 ```
 
 #### Browser usage
 
 ```typescript
-import { HttpReader, metaFromJsonBytes, ZlibCompressor } from "@tensorleap/fbc/browser";
+import { Reader, HttpSource, metaFromJsonBytes } from "@tensorleap/fbc/browser";
 ```
 
-The `/browser` entry point exports everything except the file-based `Writer` and `Reader` (which require `node:fs`). Bundlers that support the `"browser"` condition in `package.json` resolve the main import automatically.
+The `/browser` entry point exports everything except the file-based `Writer` and `FileSource` (which require `node:fs`). Bundlers that support the `"browser"` condition in `package.json` resolve the main import automatically.
 
 ## Compression codecs
 
@@ -215,7 +240,7 @@ cd examples/python
 python serve.py ./data --port 8080
 ```
 
-This lets `HttpReader` or any HTTP client fetch frames from remote `.fbc` files with minimal bandwidth.
+This lets `HttpSource` or any HTTP client fetch frames from remote `.fbc` files with minimal bandwidth. You can also supply a custom `HttpFetcher` implementation to plug in your own HTTP client.
 
 ## Repo structure
 
